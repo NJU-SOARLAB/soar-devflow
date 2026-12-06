@@ -94,7 +94,7 @@ def single_source_errors(root: Path, site_dir: Path, cfg: dict) -> list[str]:
     site_rel = site_dir.relative_to(root).as_posix().rstrip("/") + "/"
     allowed_prefixes = tuple(set(ss.get("allowed_prefixes") or ()) | {site_rel})
     allowed_files = set(ss.get("allowed_files") or (
-        "README.md", "README.en.md", "AGENTS.md", "CLAUDE.md",
+        "README.md", "README.en.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md",
         "CHANGELOG.md", "CONTRIBUTING.md", "CODE_OF_CONDUCT.md", "SECURITY.md", "THIRD_PARTY_NOTICES.md",
     ))
 

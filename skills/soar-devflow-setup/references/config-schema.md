@@ -13,8 +13,10 @@ SOAR DevFlow 把全部项目私有信息保存在目标业务仓库本地，推�
 | `tasklist_guid` / `tasklist_url` | 是 | 飞书原生任务清单 GUID 与跳转链接 |
 | `base_token` / `base_url` / `table_id` | 是 | 飞书多维表格坐标 |
 | `grid_view_id` / `kanban_view_id` / `stage_view_id` / `priority_view_id` / `gantt_view_id` / `ai_view_id` | 否 | Base 各视图 ID，用于在 HTML5 总览页生成直达按钮 |
-| `space_id` / `parent_node_token` | 否 | 飞书知识库归档位置 |
-| `document_id` / `document_node_token` / `document_url` | 否 | 项目任务汇总页文档坐标 |
+| `space_id` / `parent_node_token` | 否 | 飞书知识库归档位置（默认个人知识库 `my_library` + 项目总入口节点，避免文档散落云盘根目录） |
+| `hub_doc_id` / `hub_node_token` / `hub_url` | 否 | 项目统筹主文档（`<项目名> 研发统筹`）坐标；精选架构文档与任务汇总页同级挂载在其子节点下 |
+| `document_id` / `document_node_token` / `document_url` | 否 | 项目任务汇总页文档坐标；多维表格（`base_node_token`）与全部任务主文档统一挂在其子节点下 |
+| `base_node_token` | 否 | 多维表格迁入知识库后的 Wiki 节点 token |
 | `minor_fixes_task_id` / `minor_fixes_guid` / `minor_fixes_url` | 否 | 滚动小修唯一任务与文档坐标 |
 | `sections` | 否 | `{ "领域名": "section_guid" }` 映射缓存 |
 | `stages` | 否 | 项目阶段有序数组，用于看板排序与配色 |

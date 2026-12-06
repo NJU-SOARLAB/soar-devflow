@@ -106,14 +106,61 @@ def build_base_fields(stages: list[str]) -> tuple[list[dict], list[dict]]:
     return initial, link_fields
 
 
-def build_overview_xml(project: str, sections: list[str], minor_guid: str, minor_title: str, minor_url: str, minor_section: str) -> str:
+def build_overview_xml(
+    project: str,
+    sections: list[str],
+    minor_guid: str,
+    minor_title: str,
+    minor_url: str,
+    minor_section: str,
+    *,
+    tasklist_url: str = "",
+    base_url: str = "",
+    table_id: str = "",
+    stage_view_id: str = "",
+    gantt_view_id: str = "",
+    ai_view_id: str = "",
+    kanban_view_id: str = "",
+    base_wiki_url: str = "",
+    hub_url: str = "",
+) -> str:
     def esc(s: str) -> str:
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
-    lines = [
-        f"<p>本页由 SOAR DevFlow 维护：上方为同源交互总览（看板 + 双口径甘特图），下方按领域挂载原生任务块与唯一主文档链接。</p>",
-        "<h1>待办</h1>",
-    ]
+    lines = []
+    if tasklist_url:
+        lines.append(
+            f'<bookmark name="{esc(project)} · 研发任务 TODO（按领域分组）" href="{esc(tasklist_url)}"></bookmark>'
+        )
+
+    nav_links = []
+    base_prefix = f"{base_url}?table={table_id}" if (base_url and table_id) else ""
+    if base_prefix and stage_view_id:
+        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(stage_view_id)}">按阶段查看</a>')
+    if base_prefix and gantt_view_id:
+        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(gantt_view_id)}">甘特排期</a>')
+    if base_prefix and ai_view_id:
+        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(ai_view_id)}">AI 甘特</a>')
+    if base_prefix and kanban_view_id:
+        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(kanban_view_id)}">验收看板</a>')
+    if base_wiki_url or base_url:
+        nav_links.append(f'<a href="{esc(base_wiki_url or base_url)}">推进仪表盘</a>')
+    if minor_url:
+        nav_links.append(f'<a href="{esc(minor_url)}">小修小补记录</a>')
+    if nav_links:
+        lines.append("<p>" + " · ".join(nav_links) + "</p>")
+
+    hub_part = f'<a href="{esc(hub_url)}">研发统筹总入口</a> · ' if hub_url else ""
+    lines.append(
+        f"<p>技术资料阅读：{hub_part}仓库 <code>docs/site/</code> 单源维护。"
+        "飞书用于过程管理、讨论笔记及架构/关键算法等精选技术阅读；技术正文维护一份仓库 Markdown，"
+        "文档站和精选飞书资料从同源稿发布，不按每个任务重复写技术文档。</p>"
+    )
+    lines.append(
+        "<p>待办区保留未开始、进行中和待验收任务；已完成任务移至下方，按领域分类并默认折叠。"
+        "任务与详情链接一并保留，同步后自动归位。</p>"
+    )
+    lines.append("<h1>待办</h1>")
     for sec in sections:
         lines.append(f"<h2>{esc(sec)}</h2>")
         if sec == minor_section and minor_guid:
@@ -123,6 +170,43 @@ def build_overview_xml(project: str, sections: list[str], minor_guid: str, minor
     for sec in sections:
         lines.append(f"<h2>{esc(sec)}</h2>")
     return "\n".join(lines)
+
+
+def build_hub_xml(
+    project: str,
+    overview_url: str,
+    base_url: str,
+    tasklist_url: str,
+    minor_url: str = "",
+) -> str:
+    def esc(s: str) -> str:
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+    lines = [
+        f"<p><b>{esc(project)} 研发统筹总入口</b>：本页统一收纳本项目的任务汇总、多维推进表、架构与精选技术文档，避免文档散落在云盘根目录。</p>",
+        "<h1>核心入口</h1>",
+        f'<p><a href="{esc(overview_url)}">任务汇总与推进总览</a>（交互式看板 + 双口径甘特图 + 原生任务块；全部任务文档挂载在其子节点下）</p>',
+        f'<p><a href="{esc(base_url)}">研发推进表（多维表格）</a>（状态 / 阶段 / 优先级看板与甘特视图）</p>',
+        f'<p><a href="{esc(tasklist_url)}">飞书原生任务清单</a>（个人待办强提醒、因果前置依赖与人工验收）</p>',
+    ]
+    if minor_url:
+        lines.append(f'<p><a href="{esc(minor_url)}">滚动小修记录</a></p>')
+    lines.append("<h1>文档组织约定</h1>")
+    lines.append(
+        "<p>架构设计、关键算法等精选技术文档由仓库 <code>docs/site/</code> 单源导出后作为本页同级子文档挂载；"
+        "所有任务主文档与多维推进表统一归档在「任务汇总与推进总览」子节点下，后续 <code>create_task.py</code> 新建任务将自动归位。</p>"
+    )
+    return "\n".join(lines)
+
+
+def _extract_table_id(base_data: dict) -> str:
+    direct = _extract_token(base_data, "table_id", "default_table_id", "app.default_table_id")
+    if direct:
+        return direct
+    tables = base_data.get("tables")
+    if isinstance(tables, list) and tables and isinstance(tables[0], dict):
+        return _extract_token(tables[0], "id", "table_id")
+    return ""
 
 
 def run_cli(profile: str | None, args: list[str], cwd: str | None = None) -> dict:
@@ -176,6 +260,10 @@ def load_spec(args: argparse.Namespace) -> dict:
         spec["space_id"] = args.space_id
     if args.parent_node_token is not None:
         spec["parent_node_token"] = args.parent_node_token
+    if getattr(args, "personal_drive", False):
+        spec["personal_drive"] = True
+    if getattr(args, "no_hub", False):
+        spec["no_hub"] = True
     if args.chat_id is not None:
         spec["chat_id"] = args.chat_id
     if args.sections:
@@ -225,11 +313,12 @@ def plan_summary(spec: dict) -> dict:
                 {"name": "交付与验收甘特", "type": "gantt", "timebar": ["计划开始", "计划截止"]},
                 {"name": "AI 实施窗口甘特", "type": "gantt", "timebar": ["AI计划开始", "AI计划交付"]},
             ],
+            "hub_doc_title": None if (spec.get("personal_drive") or spec.get("parent_node_token") or spec.get("no_hub")) else f"{spec['project']} 研发统筹",
             "overview_doc_title": f"{spec['project']} 任务汇总与推进总览",
             "minor_fix_task": f"[{prefix}-00] 小修小补与日常维护滚动记录",
             "wiki_destination": {
-                "space_id": spec.get("space_id") or "(personal drive)",
-                "parent_node_token": spec.get("parent_node_token") or "(space root)",
+                "space_id": "(personal drive)" if spec.get("personal_drive") else (spec.get("space_id") or "my_library (auto-resolved personal wiki)"),
+                "parent_node_token": spec.get("parent_node_token") or ("(personal drive)" if spec.get("personal_drive") else ("(space root)" if spec.get("no_hub") else f"(auto-created hub: {spec['project']} 研发统筹)")),
             },
         },
         "planned_local_files": [
@@ -276,7 +365,7 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
     ])
     base_token = _extract_token(base_data, "base_token", "app_token", "app.app_token")
     base_url = _extract_token(base_data, "url", "app.url")
-    table_id = _extract_token(base_data, "table_id", "default_table_id", "app.default_table_id")
+    table_id = _extract_table_id(base_data)
 
     # Add self-referencing link fields (前置任务, 父任务)
     resolved_links = [{**f, "link_table": table_id} for f in link_fields]
@@ -337,8 +426,16 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
     minor_doc_id = _extract_token(minor_doc, "document.document_id", "document_id", "doc_token", "obj_token")
     minor_doc_url = _extract_token(minor_doc, "document.url", "url", "doc_url")
 
-    space_id = spec.get("space_id") or ""
-    parent_node_token = spec.get("parent_node_token") or ""
+    space_id = (spec.get("space_id") or "").strip()
+    if not spec.get("personal_drive") and (not space_id or space_id == "my_library"):
+        lib_data = cli_fn(profile, ["wiki", "spaces", "get", "--params", json.dumps({"space_id": "my_library"})])
+        space_id = _extract_token(lib_data, "space.space_id", "space_id")
+    parent_node_token = (spec.get("parent_node_token") or "").strip()
+    hub_doc_id = ""
+    hub_node_token = ""
+    hub_url = ""
+    base_node_token = ""
+    base_wiki_url = base_url
     overview_node_token = ""
     minor_node_token = ""
     minor_section_name = sections_list[-1]
@@ -356,9 +453,36 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
         return fallback_url
 
     if space_id:
-        # Move overview doc & Base first so minor_doc can be nested under overview_node_token
-        # and minor_task receives the final /wiki/... URL in its native description & overview link.
-        overview_skeleton = build_overview_xml(project, sections_list, "", "", "", minor_section_name)
+        # Ensure all project docs hang under ONE project root Wiki document (never scattered flat in Drive)
+        if not parent_node_token and not spec.get("no_hub"):
+            hub_res = cli_fn(profile, [
+                "wiki", "+node-create",
+                "--space-id", space_id,
+                "--title", f"{project} 研发统筹",
+            ])
+            hub_node_token = _extract_token(hub_res, "node_token", "node.node_token")
+            hub_doc_id = _extract_token(hub_res, "obj_token", "node.obj_token")
+            hub_url = _wiki_url(hub_res, base_url or minor_doc_url, hub_node_token)
+            parent_node_token = hub_node_token
+
+        # Create overview doc skeleton, move into Wiki FIRST so Base & minor_doc can nest beneath it
+        # and minor_task receives the final /wiki/... URL in its native description & overview links.
+        overview_skeleton = build_overview_xml(
+            project,
+            sections_list,
+            "",
+            "",
+            "",
+            minor_section_name,
+            tasklist_url=tasklist_url,
+            base_url=base_url,
+            table_id=table_id,
+            stage_view_id=stage_view_id,
+            gantt_view_id=gantt_view_id,
+            ai_view_id=ai_view_id,
+            kanban_view_id=kanban_view_id,
+            hub_url=hub_url,
+        )
         overview_doc = cli_fn(profile, [
             "docs", "+create",
             "--title", f"{project} 任务汇总与推进总览",
@@ -379,7 +503,9 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
             b_move = ["wiki", "+move", "--obj-type", "bitable", "--obj-token", base_token, "--target-space-id", space_id]
             if overview_node_token or parent_node_token:
                 b_move += ["--target-parent-token", overview_node_token or parent_node_token]
-            cli_fn(profile, b_move)
+            moved_b = cli_fn(profile, b_move)
+            base_node_token = _extract_token(moved_b, "node.node_token", "node_token", "wiki_node.node_token")
+            base_wiki_url = _wiki_url(moved_b, base_url, base_node_token)
 
         m_move = ["wiki", "+move", "--obj-type", "docx", "--obj-token", minor_doc_id, "--target-space-id", space_id]
         if overview_node_token or parent_node_token:
@@ -401,37 +527,64 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
     minor_task_url = _extract_token(minor_task_data, "task.url", "url") or f"https://applink.feishu.cn/client/todo/detail?guid={minor_guid}"
 
     if space_id:
-        # Mount minor-fix native task & final Wiki link under 待办 -> minor_section_name
-        ov_fetched = cli_fn(profile, ["docs", "+fetch", "--doc", overview_doc_id, "--detail", "full"]).get("document") or {}
-        if ov_fetched.get("content"):
-            import xml.etree.ElementTree as ET
-            blocks = list(ET.fromstring("<root>" + ov_fetched["content"] + "</root>"))
-            in_active = False
-            h2_id = ""
-            for block in blocks:
-                text = "".join(block.itertext()).strip()
-                if block.tag == "h1":
-                    in_active = text == "待办"
-                elif block.tag == "h2" and in_active and text == minor_section_name:
-                    h2_id = block.attrib.get("id", "")
-                    break
-            if h2_id:
-                def _esc(s: str) -> str:
-                    return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
-                mount_xml = (
-                    f'<task task-id="{_esc(minor_guid)}"/>\n'
-                    f'<p>任务文档：<a href="{_esc(minor_doc_url)}">{_esc(minor_title)}</a></p>'
-                )
-                cli_fn(profile, [
-                    "docs", "+update",
-                    "--doc", overview_doc_id,
-                    "--doc-format", "xml",
-                    "--command", "block_insert_after",
-                    "--block-id", h2_id,
-                    "--content", mount_xml,
-                ])
+        # Write final overview content with bookmark, quick-view nav (using final /wiki/ URLs),
+        # single-source note, and mounted minor-fix native task block.
+        final_overview_xml = build_overview_xml(
+            project,
+            sections_list,
+            minor_guid,
+            minor_title,
+            minor_doc_url,
+            minor_section_name,
+            tasklist_url=tasklist_url,
+            base_url=base_url,
+            table_id=table_id,
+            stage_view_id=stage_view_id,
+            gantt_view_id=gantt_view_id,
+            ai_view_id=ai_view_id,
+            kanban_view_id=kanban_view_id,
+            base_wiki_url=base_wiki_url,
+            hub_url=hub_url,
+        )
+        cli_fn(profile, [
+            "docs", "+update",
+            "--doc", overview_doc_id,
+            "--doc-format", "xml",
+            "--command", "overwrite",
+            "--content", final_overview_xml,
+        ])
+        if hub_doc_id:
+            cli_fn(profile, [
+                "docs", "+update",
+                "--doc", hub_doc_id,
+                "--doc-format", "xml",
+                "--command", "overwrite",
+                "--content", build_hub_xml(
+                    project,
+                    overview_doc_url,
+                    base_wiki_url or base_url,
+                    tasklist_url,
+                    minor_url=minor_doc_url,
+                ),
+            ])
     else:
-        overview_xml = build_overview_xml(project, sections_list, minor_guid, minor_title, minor_doc_url, minor_section_name)
+        overview_xml = build_overview_xml(
+            project,
+            sections_list,
+            minor_guid,
+            minor_title,
+            minor_doc_url,
+            minor_section_name,
+            tasklist_url=tasklist_url,
+            base_url=base_url,
+            table_id=table_id,
+            stage_view_id=stage_view_id,
+            gantt_view_id=gantt_view_id,
+            ai_view_id=ai_view_id,
+            kanban_view_id=kanban_view_id,
+            base_wiki_url=base_wiki_url,
+            hub_url=hub_url,
+        )
         overview_doc = cli_fn(profile, [
             "docs", "+create",
             "--title", f"{project} 任务汇总与推进总览",
@@ -455,6 +608,9 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
         "owner_name": spec.get("owner_name") or "",
         "space_id": space_id,
         "parent_node_token": parent_node_token,
+        "hub_doc_id": hub_doc_id,
+        "hub_node_token": hub_node_token,
+        "hub_url": hub_url,
         "document_id": overview_doc_id,
         "document_node_token": overview_node_token,
         "document_url": overview_doc_url,
@@ -464,6 +620,7 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
         "tasklist_guid": tasklist_guid,
         "tasklist_url": tasklist_url,
         "base_token": base_token,
+        "base_node_token": base_node_token,
         "base_url": base_url,
         "table_id": table_id,
         "kanban_view_id": kanban_view_id,
@@ -548,6 +705,9 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
         "tasklist_guid": tasklist_guid,
         "base_token": base_token,
         "table_id": table_id,
+        "hub_document_id": hub_doc_id or None,
+        "hub_node_token": hub_node_token or None,
+        "hub_url": hub_url or None,
         "overview_document_id": overview_doc_id,
         "overview_url": overview_doc_url,
         "minor_fix_guid": minor_guid,
@@ -561,8 +721,10 @@ def main() -> None:
     parser.add_argument("--project", help="Project name")
     parser.add_argument("--prefix", help="Task ID prefix, e.g. PRJ")
     parser.add_argument("--profile", default=None, help="lark-cli profile name")
-    parser.add_argument("--space-id", default=None, help="Optional Feishu Wiki space ID")
-    parser.add_argument("--parent-node-token", default=None, help="Optional Wiki parent node token")
+    parser.add_argument("--space-id", default=None, help="Feishu Wiki space ID (defaults to personal my_library)")
+    parser.add_argument("--parent-node-token", default=None, help="Existing Wiki parent node token (skips auto-creating hub doc)")
+    parser.add_argument("--personal-drive", action="store_true", help="Opt out of Wiki nesting and keep docs in personal Drive root")
+    parser.add_argument("--no-hub", action="store_true", help="Do not create a top-level '<project> 研发统筹' hub Wiki doc")
     parser.add_argument("--chat-id", default=None, help="Optional Feishu group chat_id (oc_...) for delivery notifications")
     parser.add_argument("--sections", help="Comma-separated domain section names")
     parser.add_argument("--stages", help="Comma-separated project stage names")

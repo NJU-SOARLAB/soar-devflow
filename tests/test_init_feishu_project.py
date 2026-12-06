@@ -99,6 +99,86 @@ class InitFeishuProjectTests(unittest.TestCase):
             self.assertEqual(notify_cfg["mode"], "agent")
             self.assertEqual(notify_cfg["chat_id"], "oc_example_chat")
 
+    def test_bootstrap_defaults_to_my_library_with_root_hub_and_nested_tables_id(self):
+        wiki_moves = []
+        updated_docs = {}
+        view_counter = [0]
+        doc_counter = [0]
+
+        def fake_cli(profile, args, cwd=None):
+            cmd = tuple(args[:2])
+            if cmd == ("task", "+tasklist-create"):
+                return {"tasklist": {"guid": "tl-2", "url": "https://applink.feishu.cn/client/todo/task_list?guid=tl-2"}}
+            if cmd == ("task", "sections"):
+                name = json.loads(args[args.index("--data") + 1])["name"]
+                return {"section": {"guid": f"sec-{name}"}}
+            if cmd == ("base", "+base-create"):
+                # Match lark-cli 1.0.100 nested tables[0].id format
+                return {"base_token": "b-2", "tables": [{"id": "tbl-nested"}], "url": "https://example.feishu.cn/base/b-2"}
+            if cmd == ("base", "+field-create"):
+                fields = json.loads(args[args.index("--json") + 1])
+                self.assertTrue(all(f["link_table"] == "tbl-nested" for f in fields))
+                return {"created": 2}
+            if cmd == ("base", "+view-create"):
+                view_counter[0] += 1
+                return {"view_id": f"vew-{view_counter[0]}"}
+            if cmd in (("base", "+view-set-group"), ("base", "+view-set-timebar")):
+                return {"ok": True}
+            if cmd == ("wiki", "spaces"):
+                return {"space": {"space_id": "7479103960788287489", "space_type": "my_library"}}
+            if cmd == ("wiki", "+node-create"):
+                return {"node_token": "node-hub", "obj_token": "doc-hub", "url": "https://example.feishu.cn/wiki/node-hub"}
+            if cmd == ("docs", "+create"):
+                doc_counter[0] += 1
+                return {"document": {"document_id": f"doc-{doc_counter[0]}", "url": f"https://example.feishu.cn/docx/doc-{doc_counter[0]}"}}
+            if cmd == ("wiki", "+move"):
+                tok = args[args.index("--obj-token") + 1]
+                parent = args[args.index("--target-parent-token") + 1]
+                wiki_moves.append((args[args.index("--obj-type") + 1], tok, parent))
+                return {"node_token": f"node-{tok}", "url": f"https://example.feishu.cn/wiki/node-{tok}"}
+            if cmd == ("task", "tasks"):
+                return {"task": {"guid": "minor-guid-2", "url": "https://applink.feishu.cn/client/todo/detail?guid=minor-guid-2"}}
+            if cmd == ("docs", "+update"):
+                doc_id = args[args.index("--doc") + 1]
+                updated_docs[doc_id] = args[args.index("--content") + 1]
+                return {"result": "success"}
+            raise AssertionError(f"Unexpected command: {args}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = {
+                "project": "SpatialVBox",
+                "task_prefix": "PSW",
+                "profile": "soarlab",
+                "sections": ["架构", "发布"],
+                "stages": ["阶段0", "日常"],
+                "timezone": "Asia/Shanghai",
+                "timezone_offset_hours": 8,
+                "output_dir": str(Path(tmp) / ".soar-devflow"),
+            }
+            res = init_mod.bootstrap(spec, cli_fn=fake_cli, sync_fn=lambda cfg: {"synced": True})
+            tasks_cfg = json.loads(Path(res["tasks_config"]).read_text(encoding="utf-8"))
+            self.assertEqual(tasks_cfg["space_id"], "7479103960788287489")
+            self.assertEqual(tasks_cfg["hub_node_token"], "node-hub")
+            self.assertEqual(tasks_cfg["parent_node_token"], "node-hub")
+            self.assertEqual(tasks_cfg["table_id"], "tbl-nested")
+            self.assertEqual(tasks_cfg["base_node_token"], "node-b-2")
+            # Overview nests under hub; Base and minor-fix nest under overview
+            self.assertEqual(wiki_moves, [
+                ("docx", "doc-2", "node-hub"),
+                ("bitable", "b-2", "node-doc-2"),
+                ("docx", "doc-1", "node-doc-2"),
+            ])
+            # Overview doc contains bookmark card, view quick-links, and single-source note
+            ov_xml = updated_docs["doc-2"]
+            self.assertIn("<bookmark ", ov_xml)
+            self.assertIn("按阶段查看", ov_xml)
+            self.assertIn("https://example.feishu.cn/wiki/node-b-2", ov_xml)
+            self.assertIn("https://example.feishu.cn/wiki/node-doc-1", ov_xml)
+            # Hub doc links overview, base, and tasklist
+            hub_xml = updated_docs["doc-hub"]
+            self.assertIn("https://example.feishu.cn/wiki/node-doc-2", hub_xml)
+            self.assertIn("https://example.feishu.cn/wiki/node-b-2", hub_xml)
+
 
 if __name__ == "__main__":
     unittest.main()

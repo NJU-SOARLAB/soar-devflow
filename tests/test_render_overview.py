@@ -92,6 +92,32 @@ class RenderOverviewTests(unittest.TestCase):
         self.assertEqual(by_title["Space title"]["deps"], ["PRJ-52"])
         self.assertEqual(by_title["Plain unnumbered item"]["id"], "")
 
+    def test_publish_anchors_new_widget_right_after_bookmark(self):
+        calls = []
+        state = {"inserted": False}
+
+        def fake_cli(config, args, cwd=None):
+            calls.append(args)
+            if args[:2] == ["docs", "+fetch"]:
+                if not state["inserted"]:
+                    return {"document": {"content": '<bookmark id="bm1" name="TODO" href="https://applink.feishu.cn/x"/><p id="nav1">nav</p><h1 id="h1a">待办</h1>'}}
+                return {"document": {"content": '<bookmark id="bm1" name="TODO" href="https://applink.feishu.cn/x"/><html5-block id="w1" alt="Demo 项目推进总览"/><p id="nav1">nav</p><h1 id="h1a">待办</h1>'}}
+            if args[:2] == ["docs", "+update"]:
+                state["inserted"] = True
+                return {"result": "success", "warnings": []}
+            raise AssertionError(args)
+
+        cfg = {
+            "project": "Demo",
+            "document_id": "doc-bm-test",
+            "document_visualization": {"enabled": True, "title": "Demo 项目推进总览", "marker": "demo-bm-v1"},
+        }
+        res = views.publish(cfg, {}, {}, {}, fake_cli, allow_create=True)
+        self.assertEqual(res["status"], "updated")
+        update_call = next(c for c in calls if c[:2] == ["docs", "+update"])
+        self.assertEqual(update_call[update_call.index("--command") + 1], "block_insert_after")
+        self.assertEqual(update_call[update_call.index("--block-id") + 1], "bm1")
+
 
 if __name__ == "__main__":
     unittest.main()

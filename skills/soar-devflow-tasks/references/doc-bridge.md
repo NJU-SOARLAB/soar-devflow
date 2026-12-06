@@ -26,3 +26,20 @@
    ```
 3. **更新已有精选文档**：
    导入命令会创建新文档；更新既有在线文档时应复用原资源、定点合并差异，保护远端人工修改与评论区，不重复创建同名副本。在文档顶部注明仓库源路径、源提交哈希与在线文档站入口。
+
+## 飞书知识库树形归档规范（防文档散落）
+
+严禁把汇总页、多维表格、架构文档与任务主文档平铺散落在个人云盘根目录。项目的所有飞书在线文档必须统一收敛到知识库（默认个人知识库 `my_library` 或团队指定 `space_id`）下的**同一棵项目文档树**：
+
+```text
+📄 <项目名> 研发统筹（项目总入口父节点：parent_node_token / hub_node_token）
+├── 📐 <项目名> 系统架构与设计（从 docs/site/ 单源导出的精选技术文档，可并列挂载多篇）
+└── 📊 <项目名> 任务汇总与推进总览（document_node_token，含顶部书签卡 + HTML5 看板/甘特 + 快捷视图栏 + 原生任务块）
+    ├── 📋 <项目名> 研发推进表（Base 多维表格，base_node_token）
+    ├── [<PREFIX>-00] 小修小补与日常维护滚动记录
+    └── [<PREFIX>-01] ~ [<PREFIX>-NN] 全部主/子任务唯一文档
+```
+
+- **汇总页标准头部结构**：顶部放置指向原生任务清单的 `<bookmark>` 卡片 → 紧随唯一一块 HTML5 互动总览（`render_overview.py` 优先锚定 `<bookmark>` 下方插入） → 快捷导航行（`按阶段查看 · 甘特排期 · AI 甘特 · 验收看板 · 推进仪表盘 · 小修小补记录`） → 技术资料单源阅读说明 → 待办/已完成自动折叠说明 → `待办` / `已完成` 分区。
+- **自动归位**：`.soar-devflow/tasks.json` 写齐 `space_id`、`parent_node_token` 与 `document_node_token` 后，`create_task.py` 每次新建任务都会先通过 `wiki +move` 把任务主文档挂到「任务汇总与推进总览」子节点下，再把最终 `/wiki/...` 链接写入原生任务与汇总页。
+- **存量散落文档整理**：若既有项目文档曾建在个人云盘根目录，先解析目标知识库 `space_id`（个人库查 `wiki spaces get --params '{"space_id":"my_library"}'`），创建 `<项目名> 研发统筹` 根节点，再用 `lark-cli wiki +move` 串行把架构文档、汇总页移到根节点下、把多维表格与全部任务文档移到汇总页子节点下，最后把 `space_id` / `parent_node_token` / `hub_*` / `document_node_token` / `node_token` 回写 `.soar-devflow/tasks.json` 与 `task_documents.json`。

@@ -34,7 +34,8 @@ description: 交互式配置 SOAR DevFlow 大项目开发管理与文档工作�
    - 使用的 `lark-cli` profile（若尚未安装/登录，先指导用户执行 `npx @larksuite/cli@latest install` 并完成登录）
    - 是**一键新建**飞书全套资源，还是**接入已有**任务清单/多维表格/汇总页？
    - 领域分组名称（如 `架构与内核`、`核心算法`、`交互与前端`、`工程与发布`）与项目阶段列表
-   - 知识空间 ID（`space_id`）及父节点 token（可留空先建在个人云盘），以及可选交付通知群 `chat_id`（`oc_...`）
+   - 知识空间 ID（`space_id`）及父节点 token：**默认自动归档到个人知识库（`my_library`）并自动创建唯一项目根目录文档「`<项目名> 研发统筹`」**，避免文档散落在个人云盘根目录；若要归入团队知识库或既有父节点下，再填写对应 `space_id` / `parent_node_token`；仅当明确不要树形目录时才传 `--personal-drive`
+   - 可选交付通知群 `chat_id`（`oc_...`）
 4. **若启用文档站**：
    - 语言模式：仅中文还是中英双语（自动检查中英文小标题锚点对齐）？
    - 站点标题、部署路径前缀（如 `/docs/` 或 `/<repo>/`）、是否启用声明式截图工具（Playwright）？
@@ -51,12 +52,12 @@ python3 <soar-devflow-repo>/skills/soar-devflow-setup/scripts/install_skills.py 
 ### 第 4 步：执行一键脚手架与远端初始化
 
 1. **初始化飞书过程管理**（若启用且选择新建）：
-   - 先运行 `--dry-run` 展示计划创建的任务清单、sections、21 列多维表格、5 个看板/甘特视图、汇总页和滚动小修任务：
+   - 先运行 `--dry-run` 展示计划创建的项目总入口文档（`<项目名> 研发统筹`）、任务清单、sections、21+ 列多维表格、5 个看板/甘特视图、含书签卡与快捷导航栏的汇总页和滚动小修任务：
      ```bash
      python3 <skills_dir>/soar-devflow-setup/scripts/init_feishu_project.py \
        --spec /tmp/soar-devflow-init.json --dry-run
      ```
-   - 经用户确认后去掉 `--dry-run` 执行，自动在目标项目写出 `.soar-devflow/tasks.json`、`.soar-devflow/task_documents.json` 与（如提供群号）`.soar-devflow/notifications.json`，并运行首次同步生成 HTML5 互动总览块。
+   - 经用户确认后去掉 `--dry-run` 执行：自动在知识库（默认个人知识库 `my_library`）内按两层树形组织所有文档（`<项目名> 研发统筹` → `[精选架构文档, 任务汇总与推进总览]` → `[研发推进表 (Base), <PREFIX>-00 ~ <PREFIX>-NN]`），写出 `.soar-devflow/tasks.json`（含 `space_id`、`parent_node_token`、`hub_node_token`、`document_node_token`）、`.soar-devflow/task_documents.json` 与（如提供群号）`.soar-devflow/notifications.json`，并运行首次同步在书签卡下方生成 HTML5 互动总览块。
 2. **初始化 VitePress 文档站**（若启用）：
    ```bash
    python3 <skills_dir>/soar-devflow-setup/scripts/init_docs_site.py \

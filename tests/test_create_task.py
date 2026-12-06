@@ -143,6 +143,37 @@ class CreateTaskTests(unittest.TestCase):
             self.assertEqual(saved["tasks"]["g1"]["task_id"], "PRJ-09")
             self.assertEqual(saved["tasks"]["g1"]["document_url"], "https://example.feishu.cn/wiki/n")
 
+    def test_prev_guids_uses_open_api_add_dependencies_endpoint(self):
+        cfg = self.base_config()
+        dep_calls = []
+
+        def fake_cli(config, args, cwd=None):
+            if args[:3] == ["task", "tasklists", "tasks"]:
+                return {"items": [], "has_more": False}
+            if args[:3] == ["task", "sections", "list"]:
+                return {"items": [{"guid": "sec-core", "name": "内核"}], "has_more": False}
+            if args[:2] == ["docs", "+create"]:
+                return {"document": {"document_id": "doc-dep", "url": "https://example.feishu.cn/docx/doc-dep"}}
+            if args[:2] == ["wiki", "+move"]:
+                return {"node": {"node_token": "node-dep"}}
+            if args[:3] == ["task", "tasks", "create"]:
+                return {"task": {"guid": "guid-dep", "url": "https://applink.feishu.cn/client/todo/detail?guid=guid-dep"}}
+            if args[:2] == ["api", "POST"]:
+                dep_calls.append(args)
+                return {"dependencies": [{"type": "prev", "task_guid": "guid-prev"}]}
+            raise AssertionError(f"Unexpected call: {args}")
+
+        ct.create_task(
+            cfg,
+            title="带前置的任务",
+            section="内核",
+            prev_guids=["guid-prev"],
+            skip_overview_mount=True,
+            cli_fn=fake_cli,
+        )
+        self.assertEqual(len(dep_calls), 1)
+        self.assertEqual(dep_calls[0][2], "/open-apis/task/v2/tasks/guid-dep/add_dependencies")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -227,12 +227,16 @@ def publish(config: dict, tasks: dict, rows: dict, updates: dict, cli, allow_cre
             args += ["--command", "block_replace", "--block-id", block_id]
         else:
             blocks = list(ET.fromstring("<root>" + document["content"] + "</root>"))
+            bookmark_block = next((x for x in blocks if x.tag == "bookmark" and x.attrib.get("id")), None)
             h1_idx = next((idx for idx, x in enumerate(blocks) if x.tag == "h1"), None)
-            anchor_id = (
-                blocks[h1_idx - 1].attrib["id"]
-                if (h1_idx and h1_idx > 0)
-                else (blocks[0].attrib["id"] if blocks else "0")
-            )
+            if bookmark_block is not None:
+                anchor_id = bookmark_block.attrib["id"]
+            else:
+                anchor_id = (
+                    blocks[h1_idx - 1].attrib["id"]
+                    if (h1_idx and h1_idx > 0)
+                    else (blocks[0].attrib["id"] if blocks else "0")
+                )
             args += ["--command", "block_insert_after", "--block-id", anchor_id]
         result = cli(config, args, cwd=directory)
     if result.get("result") != "success" or result.get("warnings"):

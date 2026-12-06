@@ -312,8 +312,7 @@ def create_task(
             "dependencies": [{"type": "prev", "task_guid": dep} for dep in prev_guids]
         }
         cli_fn(config, [
-            "task", "tasks", "add_dependencies",
-            "--params", json.dumps({"task_guid": task_guid}),
+            "api", "POST", f"/open-apis/task/v2/tasks/{task_guid}/add_dependencies",
             "--data", json.dumps(deps_payload, ensure_ascii=False),
         ])
 
