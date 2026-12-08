@@ -25,6 +25,50 @@ DEFAULT_DOC_HOSTS = ("feishu.cn", "larkoffice.com", "larksuite.com")
 TASK_ID_RE = re.compile(
     r"^(?:\[([^\]]+)\]|([A-Z][A-Z0-9]*-\d+[A-Z]?)(?=$|[\s:：\-—·]))\s*[:：\-—·]?\s*(.*)$"
 )
+WIKI_NODE_RE = re.compile(r"/wiki/([A-Za-z0-9]+)")
+
+
+def normalize_config(config: dict) -> dict:
+    """Return a normalized copy of tasks config supporting legacy/alias keys."""
+    cfg = dict(config or {})
+    if not cfg.get("document_id") and cfg.get("overview_document_id"):
+        cfg["document_id"] = cfg["overview_document_id"]
+    if not cfg.get("document_node_token") and cfg.get("overview_node_token"):
+        cfg["document_node_token"] = cfg["overview_node_token"]
+    if not cfg.get("document_url") and cfg.get("overview_url"):
+        cfg["document_url"] = cfg["overview_url"]
+    if not cfg.get("ai_view_id") and cfg.get("ai_gantt_view_id"):
+        cfg["ai_view_id"] = cfg["ai_gantt_view_id"]
+
+    if cfg.get("document_id"):
+        if "document_visualization" not in cfg:
+            vis = {"enabled": True}
+            if cfg.get("overview_marker"):
+                vis["marker"] = cfg["overview_marker"]
+            cfg["document_visualization"] = vis
+        elif isinstance(cfg["document_visualization"], dict):
+            vis = dict(cfg["document_visualization"])
+            if not vis.get("marker") and cfg.get("overview_marker"):
+                vis["marker"] = cfg["overview_marker"]
+            cfg["document_visualization"] = vis
+        if "document_task_sections" not in cfg:
+            cfg["document_task_sections"] = {
+                "enabled": True,
+                "active_heading": "待办",
+                "completed_heading": "已完成",
+                "link_prefix": "任务文档：",
+                "completed_default_folded": True,
+            }
+    return cfg
+
+
+def extract_wiki_node_token(text: str | None, allowed_hosts: tuple[str, ...] = DEFAULT_DOC_HOSTS) -> str:
+    url = extract_doc_url(text, allowed_hosts)
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    match = WIKI_NODE_RE.match(parsed.path)
+    return match.group(1) if match else ""
 
 
 def parse_task_id_and_title(summary: str) -> tuple[str, str]:
@@ -348,13 +392,144 @@ def mirror_fields(
     return fields
 
 
+def resolve_wiki_node_token(
+    task: dict,
+    *,
+    task_docs: dict[str, dict] | None = None,
+    allowed_hosts: tuple[str, ...] = DEFAULT_DOC_HOSTS,
+) -> str:
+    guid = task.get("guid", "")
+    entry = (task_docs or {}).get(guid) or {}
+    if isinstance(entry, dict):
+        tok = str(entry.get("node_token") or "").strip()
+        if tok:
+            return tok
+        for cand in (entry.get("url"), entry.get("document_url")):
+            tok = extract_wiki_node_token(cand, allowed_hosts)
+            if tok:
+                return tok
+    return extract_wiki_node_token(task.get("description"), allowed_hosts)
+
+
+def reconcile_wiki_tree(
+    config: dict,
+    tasks: dict[str, dict],
+    *,
+    task_docs: dict[str, dict] | None = None,
+    cli_fn=None,
+    dry_run: bool = False,
+) -> dict:
+    """Ensure main task docs sit under the overview Wiki node and subtask docs under their parent task doc."""
+    cfg = normalize_config(config)
+    run_cli = cli_fn or cli
+    space_id = str(cfg.get("space_id") or "").strip()
+    overview_node = str(cfg.get("document_node_token") or "").strip()
+    if not space_id or not overview_node:
+        return {
+            "status": "skipped",
+            "reason": "missing space_id or document_node_token",
+            "checked": 0,
+            "moved": [],
+        }
+
+    allowed_hosts = tuple(cfg.get("allowed_url_hosts") or DEFAULT_DOC_HOSTS)
+    node_tokens = {
+        guid: resolve_wiki_node_token(task, task_docs=task_docs, allowed_hosts=allowed_hosts)
+        for guid, task in tasks.items()
+    }
+
+    # Order parents before children so parent Wiki nodes reach their target position first.
+    def depth_of(guid: str) -> int:
+        seen = set()
+        depth = 0
+        cur = guid
+        while cur in tasks and tasks[cur].get("parent_task_guid") and cur not in seen:
+            seen.add(cur)
+            cur = tasks[cur]["parent_task_guid"]
+            depth += 1
+        return depth
+
+    ordered_guids = sorted(tasks.keys(), key=lambda g: (depth_of(g), tasks[g].get("summary", ""), g))
+    checked = 0
+    moved: list[dict] = []
+    skipped_without_wiki_node: list[str] = []
+    skipped_missing_parent_node: list[str] = []
+
+    for guid in ordered_guids:
+        task = tasks[guid]
+        tok = node_tokens.get(guid, "")
+        if not tok:
+            skipped_without_wiki_node.append(guid)
+            continue
+        parent_guid = task.get("parent_task_guid") or ""
+        if parent_guid:
+            expected_parent = node_tokens.get(parent_guid, "")
+            if not expected_parent:
+                skipped_missing_parent_node.append(guid)
+                continue
+            role = "subtask"
+        else:
+            expected_parent = overview_node
+            role = "main"
+
+        if tok == expected_parent:
+            continue
+
+        node_res = run_cli(cfg, ["wiki", "spaces", "get_node", "--params", json.dumps({"token": tok})])
+        node = node_res.get("node") or node_res
+        checked += 1
+        current_parent = str(node.get("parent_node_token") or "")
+        current_space = str(node.get("space_id") or "")
+        if current_space == space_id and current_parent == expected_parent:
+            continue
+
+        parsed_id, _ = parse_task_id_and_title(task.get("summary", ""))
+        item = {
+            "id": parsed_id or guid,
+            "guid": guid,
+            "role": role,
+            "node_token": tok,
+            "from_parent": current_parent,
+            "to_parent": expected_parent,
+        }
+        if not dry_run:
+            run_cli(cfg, [
+                "wiki", "+move",
+                "--node-token", tok,
+                "--target-space-id", space_id,
+                "--target-parent-token", expected_parent,
+            ])
+            verify_res = run_cli(cfg, ["wiki", "spaces", "get_node", "--params", json.dumps({"token": tok})])
+            verify_node = verify_res.get("node") or verify_res
+            if str(verify_node.get("parent_node_token") or "") != expected_parent:
+                raise RuntimeError(
+                    f"Wiki move verification failed for {item['id']} ({tok}): "
+                    f"expected parent {expected_parent}, got {verify_node.get('parent_node_token')!r}"
+                )
+        moved.append(item)
+
+    status = "unchanged" if not moved else ("planned" if dry_run else "updated")
+    result = {
+        "status": status,
+        "checked": checked,
+        "moved": moved,
+    }
+    if skipped_without_wiki_node:
+        result["skipped_without_wiki_node"] = skipped_without_wiki_node
+    if skipped_missing_parent_node:
+        result["skipped_missing_parent_node"] = skipped_missing_parent_node
+    return result
+
+
 def sync(
     config: dict,
     dry_run: bool = False,
     allow_create_overview: bool = False,
     seed_process_fields: bool = False,
     task_docs: dict[str, dict] | None = None,
+    reconcile_wiki: bool = False,
 ) -> dict:
+    config = normalize_config(config)
     tasks = read_tasks(config)
     with tempfile.TemporaryDirectory(prefix="soar-devflow-sync-") as directory:
         rows = index_rows(read_rows(config, directory))
@@ -411,13 +586,16 @@ def sync(
                     "--table-id", config["table_id"],
                     "--json", json.dumps({"create_records": payload}, ensure_ascii=False),
                 ])
-        return {
+        result = {
             "tasks": len(tasks),
             "new_rows": len(missing),
             "next_run_updates_links": True,
             "orphaned_rows_preserved": orphaned,
             "dry_run": dry_run,
         }
+        if reconcile_wiki:
+            result["wiki_tree"] = reconcile_wiki_tree(config, tasks, task_docs=task_docs, dry_run=dry_run)
+        return result
 
     record_ids = {guid: row["record_id"] for guid, row in rows.items()}
     updates = {
@@ -470,6 +648,8 @@ def sync(
             if url:
                 doc_urls[guid] = url
         report["task_sections"] = reconcile(config, tasks, cli, doc_urls=doc_urls)
+    if reconcile_wiki:
+        report["wiki_tree"] = reconcile_wiki_tree(config, tasks, task_docs=task_docs, dry_run=dry_run)
     return report
 
 
@@ -479,6 +659,11 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Read remote state and report without writing")
     parser.add_argument("--allow-create-overview", action="store_true", help="Insert HTML5 overview block if absent")
     parser.add_argument("--seed-process-fields", action="store_true", help="Backfill empty process fields from config tasks[]")
+    parser.add_argument(
+        "--reconcile-wiki-tree",
+        action="store_true",
+        help="Check and move misplaced task Wiki docs (main under overview, subtasks under parent task)",
+    )
     args = parser.parse_args()
 
     config_path = discover_config(args.config)
@@ -494,6 +679,7 @@ def main() -> None:
             allow_create_overview=args.allow_create_overview,
             seed_process_fields=args.seed_process_fields,
             task_docs=task_docs,
+            reconcile_wiki=args.reconcile_wiki_tree,
         )
         print(json.dumps(result, ensure_ascii=False))
     finally:

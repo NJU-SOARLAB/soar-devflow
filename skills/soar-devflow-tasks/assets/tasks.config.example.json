@@ -19,6 +19,8 @@
   "tasklist_url": "https://applink.feishu.cn/client/todo/task_list?guid=11111111-1111-1111-1111-111111111111",
   "base_token": "BaseAppTokenExample",
   "base_url": "https://your-tenant.feishu.cn/base/BaseAppTokenExample",
+  "base_node_token": "BaseWikiNodeToken",
+  "base_wiki_url": "https://your-tenant.feishu.cn/wiki/BaseWikiNodeToken",
   "table_id": "tblExampleTableId",
   "grid_view_id": "vewGrid",
   "kanban_view_id": "vewKanban",

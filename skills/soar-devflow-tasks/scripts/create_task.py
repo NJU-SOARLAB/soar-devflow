@@ -27,7 +27,18 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from reconcile_sections import checked_update, fetch as fetch_doc, parse as parse_overview, section_settings
-from sync_tasks import cli as default_cli, discover_config, paged_tasks, parse_task_id_and_title, read_sections, tz_for
+from sync_tasks import (
+    DEFAULT_DOC_HOSTS,
+    cli as default_cli,
+    discover_config,
+    extract_doc_url,
+    extract_wiki_node_token,
+    normalize_config,
+    paged_tasks,
+    parse_task_id_and_title,
+    read_sections,
+    tz_for,
+)
 
 
 def _extract_token(data: dict, *keys: str) -> str:
@@ -147,6 +158,69 @@ def update_task_documents_file(docs_path: Path, guid: str, entry: dict) -> None:
                 os.unlink(tmp)
 
 
+def resolve_wiki_parent(
+    config: dict,
+    *,
+    parent_guid: str | None = None,
+    local_docs: dict | None = None,
+    cli_fn=default_cli,
+) -> tuple[str, str]:
+    """Return (target_parent_node_token, source_label) for Wiki placement.
+
+    Subtask documents nest under their parent task's Wiki node; main task documents
+    nest under the project's overview Wiki node (falling back to parent_node_token).
+    """
+    allowed_hosts = tuple(config.get("allowed_url_hosts") or DEFAULT_DOC_HOSTS)
+    overview_node = str(config.get("document_node_token") or "").strip()
+    space_parent = str(config.get("parent_node_token") or "").strip()
+
+    if parent_guid:
+        entry = (local_docs or {}).get(parent_guid)
+        if isinstance(entry, dict):
+            tok = str(entry.get("node_token") or "").strip()
+            if tok:
+                return tok, "parent_task"
+            for cand in (entry.get("url"), entry.get("document_url")):
+                tok = extract_wiki_node_token(cand, allowed_hosts)
+                if tok:
+                    return tok, "parent_task"
+        # Fallback: inspect remote parent task description for /wiki/<node_token> or /docx/<obj_token>.
+        try:
+            parent_res = cli_fn(config, [
+                "task", "tasks", "get",
+                "--params", json.dumps({"task_guid": parent_guid}),
+            ])
+            parent_obj = parent_res.get("task") or parent_res
+            desc = parent_obj.get("description") if isinstance(parent_obj, dict) else ""
+            tok = extract_wiki_node_token(desc, allowed_hosts)
+            if tok:
+                return tok, "parent_task"
+            doc_url = extract_doc_url(desc, allowed_hosts)
+            if doc_url and "/docx/" in urlparse(doc_url).path:
+                obj_tok = urlparse(doc_url).path.split("/docx/", 1)[1].split("/", 1)[0]
+                if obj_tok:
+                    node_res = cli_fn(config, [
+                        "wiki", "spaces", "get_node",
+                        "--params", json.dumps({"token": obj_tok, "obj_type": "docx"}),
+                    ])
+                    tok = _extract_token(node_res, "node.node_token", "node_token")
+                    if tok:
+                        return tok, "parent_task"
+        except Exception:
+            pass
+        if overview_node:
+            return overview_node, "overview_doc_fallback"
+        if space_parent:
+            return space_parent, "space_parent_fallback"
+        return "", "space_root_fallback"
+
+    if overview_node:
+        return overview_node, "overview_doc"
+    if space_parent:
+        return space_parent, "space_parent"
+    return "", "space_root"
+
+
 def create_task(
     config: dict,
     *,
@@ -170,6 +244,7 @@ def create_task(
     if not title or not title.strip():
         raise ValueError("Task title must not be empty")
     title = title.strip()
+    config = normalize_config(config)
 
     remote_items = paged_tasks(config, "tasklists", {"tasklist_guid": config["tasklist_guid"]}, cli_fn=cli_fn)
     # Also fetch remote sections to validate section name & GUID
@@ -217,6 +292,9 @@ def create_task(
     doc_xml = body_xml if body_xml is not None else default_doc_xml(
         resolved_id, title, user_quote=user_quote, quote_date=quote_date or today
     )
+    wiki_parent, wiki_parent_source = resolve_wiki_parent(
+        config, parent_guid=parent_guid, local_docs=local_docs if isinstance(local_docs, dict) else {}, cli_fn=cli_fn
+    )
 
     plan = {
         "dry_run": dry_run,
@@ -230,7 +308,8 @@ def create_task(
         "parent_guid": parent_guid,
         "prev_guids": list(prev_guids or []),
         "space_id": config.get("space_id") or "",
-        "wiki_parent_token": config.get("document_node_token") or config.get("parent_node_token") or "",
+        "wiki_parent_token": wiki_parent,
+        "wiki_parent_source": wiki_parent_source,
         "overview_document_id": "" if skip_overview_mount else (config.get("document_id") or ""),
         "task_documents_path": str(docs_path) if docs_path else None,
         "possible_duplicates": similar,
@@ -257,7 +336,6 @@ def create_task(
 
     # 2. Move into Wiki BEFORE creating native task so native description gets final /wiki/... URL
     space_id = config.get("space_id") or ""
-    wiki_parent = config.get("document_node_token") or config.get("parent_node_token") or ""
     if space_id and doc_id:
         move_args = ["wiki", "+move", "--obj-type", "docx", "--obj-token", doc_id, "--target-space-id", space_id]
         if wiki_parent:
@@ -363,6 +441,8 @@ def create_task(
         "section": section,
         "document_id": doc_id,
         "node_token": node_token,
+        "wiki_parent_token": wiki_parent,
+        "wiki_parent_source": wiki_parent_source,
         "doc_url": doc_url,
         "overview_mounted": overview_mounted,
         "task_documents_path": str(docs_path) if docs_path else None,

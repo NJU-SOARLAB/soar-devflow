@@ -118,6 +118,38 @@ class RenderOverviewTests(unittest.TestCase):
         self.assertEqual(update_call[update_call.index("--command") + 1], "block_insert_after")
         self.assertEqual(update_call[update_call.index("--block-id") + 1], "bm1")
 
+    def test_insert_anchor_prefers_leading_bookmark_and_find_widget_reads_path_ref(self):
+        import tempfile
+        doc = {
+            "content": '<bookmark id="bm1" href="https://applink.feishu.cn/client/todo/task_list?guid=tl1"/>'
+                       '<p id="p_links">views</p><h1 id="h1a">待办</h1>'
+        }
+        self.assertEqual(views.select_insert_anchor(doc), "bm1")
+        doc_no_bm = {"content": '<p id="p_intro">intro</p><h1 id="h1a">待办</h1>'}
+        self.assertEqual(views.select_insert_anchor(doc_no_bm), "p_intro")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "res/h1.html"
+            p.parent.mkdir(parents=True)
+            p.write_text('<div id="custom-marker-v1"></div>', encoding="utf-8")
+            doc_path = {
+                "content": '<html5-block id="blk_1" alt="Renamed Title" data-ref="html5_1"/>',
+                "reference_map": {"html5-block": {"html5_1": {"path": "@res/h1.html"}}},
+            }
+            self.assertEqual(views.find_widget(doc_path, "Other Title", "custom-marker-v1", fetch_dir=Path(tmp)), "blk_1")
+
+    def test_ai_gantt_view_id_alias_and_template_fallbacks(self):
+        cfg = {
+            "project": "SLAM Dev",
+            "base_url": "https://example.feishu.cn/base/b1",
+            "table_id": "tbl1",
+            "gantt_view_id": "vewGantt",
+            "ai_gantt_view_id": "vewAiAlias",
+        }
+        out = views.render([], cfg, "now")
+        self.assertIn("vewAiAlias", out)
+        self.assertIn("if(!hasAiDated&&hasAccDated)timeMode='acceptance'", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -148,6 +148,69 @@ class SyncTasksTests(unittest.TestCase):
             docs = sync.load_task_documents(cfg_path)
             self.assertEqual(sync.resolve_doc_url(self.task(), task_docs=docs), "https://example.feishu.cn/wiki/nestedDoc")
 
+    def test_normalize_config_maps_legacy_overview_and_gantt_keys(self):
+        raw = {
+            "overview_document_id": "ov-doc",
+            "overview_node_token": "ov-node",
+            "overview_url": "https://example.feishu.cn/wiki/ov-node",
+            "overview_marker": "my-marker-v1",
+            "ai_gantt_view_id": "vewAI",
+        }
+        norm = sync.normalize_config(raw)
+        self.assertEqual(norm["document_id"], "ov-doc")
+        self.assertEqual(norm["document_node_token"], "ov-node")
+        self.assertEqual(norm["document_url"], "https://example.feishu.cn/wiki/ov-node")
+        self.assertEqual(norm["ai_view_id"], "vewAI")
+        self.assertTrue(norm["document_visualization"]["enabled"])
+        self.assertEqual(norm["document_visualization"]["marker"], "my-marker-v1")
+        self.assertTrue(norm["document_task_sections"]["enabled"])
+        # Explicit opt-out is preserved
+        disabled = sync.normalize_config({"document_id": "ov", "document_visualization": {"enabled": False}})
+        self.assertFalse(disabled["document_visualization"]["enabled"])
+
+    def test_reconcile_wiki_tree_moves_subtasks_under_parent_and_main_under_overview(self):
+        cfg = {
+            "space_id": "70001",
+            "overview_node_token": "ovNode",
+        }
+        tasks = {
+            "g-main": self.task(guid="g-main", summary="[SL-01] Main", description="见 https://example.feishu.cn/wiki/mainNode"),
+            "g-sub": self.task(
+                guid="g-sub",
+                summary="[SL-01A] Sub",
+                parent_task_guid="g-main",
+                description="见 https://example.feishu.cn/wiki/subNode",
+            ),
+        }
+        parents = {"mainNode": "wrongRoot", "subNode": "ovNode"}
+        move_calls = []
+
+        def fake_cli(config, args):
+            if args[:3] == ["wiki", "spaces", "get_node"]:
+                tok = __import__("json").loads(args[args.index("--params") + 1])["token"]
+                return {"node": {"node_token": tok, "space_id": "70001", "parent_node_token": parents[tok]}}
+            if args[:2] == ["wiki", "+move"]:
+                tok = args[args.index("--node-token") + 1]
+                target = args[args.index("--target-parent-token") + 1]
+                move_calls.append((tok, target))
+                parents[tok] = target
+                return {"node": {"node_token": tok, "parent_node_token": target}}
+            raise AssertionError(args)
+
+        dry = sync.reconcile_wiki_tree(cfg, tasks, cli_fn=fake_cli, dry_run=True)
+        self.assertEqual(dry["status"], "planned")
+        self.assertEqual(len(dry["moved"]), 2)
+        self.assertEqual(move_calls, [])
+
+        live = sync.reconcile_wiki_tree(cfg, tasks, cli_fn=fake_cli, dry_run=False)
+        self.assertEqual(live["status"], "updated")
+        self.assertEqual(move_calls, [("mainNode", "ovNode"), ("subNode", "mainNode")])
+        self.assertEqual(parents, {"mainNode": "ovNode", "subNode": "mainNode"})
+
+        noop = sync.reconcile_wiki_tree(cfg, tasks, cli_fn=fake_cli, dry_run=False)
+        self.assertEqual(noop["status"], "unchanged")
+        self.assertEqual(noop["moved"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

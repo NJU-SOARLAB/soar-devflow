@@ -121,7 +121,7 @@ def render(data: list[dict], config: dict, generated_at: str) -> str:
     gantt_view = config.get("gantt_view_id") or ""
     stage_view = config.get("stage_view_id") or kanban_view
     priority_view = config.get("priority_view_id") or kanban_view
-    ai_view = config.get("ai_view_id") or gantt_view
+    ai_view = config.get("ai_view_id") or config.get("ai_gantt_view_id") or gantt_view
 
     def view_link(vid: str) -> str:
         return safe_url(f"{base}&view={vid}", allowed_hosts) if base and vid else "#"
@@ -162,20 +162,44 @@ def render(data: list[dict], config: dict, generated_at: str) -> str:
     return text
 
 
-def find_widget(document: dict, title: str, marker: str) -> str | None:
+def find_widget(document: dict, title: str, marker: str, *, fetch_dir: Path | None = None) -> str | None:
     root = ET.fromstring("<root>" + document["content"] + "</root>")
     refs = document.get("reference_map", {}).get("html5-block", {})
     found = []
     for node in root.iter("html5-block"):
         ref = refs.get(node.attrib.get("data-ref", ""), {})
-        if (title and title in node.attrib.get("alt", "")) or (marker and marker in ref.get("data", "")):
+        ref_text = ref.get("data", "") if isinstance(ref, dict) else ""
+        if not ref_text and fetch_dir is not None and isinstance(ref, dict) and ref.get("path"):
+            candidate = fetch_dir / str(ref["path"]).lstrip("@")
+            if candidate.is_file():
+                try:
+                    ref_text = candidate.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    ref_text = ""
+        if (title and title in node.attrib.get("alt", "")) or (marker and marker in ref_text):
             found.append(node.attrib["id"])
     if len(found) > 1:
         raise RuntimeError("Multiple task overview blocks; reconcile before updating")
     return found[0] if found else None
 
 
+def select_insert_anchor(document: dict) -> str:
+    """Insert new overview block directly after a leading tasklist <bookmark>, else right before <h1>."""
+    blocks = list(ET.fromstring("<root>" + document["content"] + "</root>"))
+    h1_idx = next((idx for idx, x in enumerate(blocks) if x.tag == "h1"), None)
+    pre_h1 = blocks[:h1_idx] if h1_idx is not None else blocks
+    bookmark = next((x for x in pre_h1 if x.tag == "bookmark" and x.attrib.get("id")), None)
+    if bookmark is not None:
+        return bookmark.attrib["id"]
+    if h1_idx and h1_idx > 0 and blocks[h1_idx - 1].attrib.get("id"):
+        return blocks[h1_idx - 1].attrib["id"]
+    return blocks[0].attrib["id"] if (blocks and blocks[0].attrib.get("id")) else "0"
+
+
 def publish(config: dict, tasks: dict, rows: dict, updates: dict, cli, allow_create: bool = False) -> dict:
+    doc_id = config.get("document_id") or config.get("overview_document_id") or ""
+    if not doc_id:
+        raise RuntimeError("Missing document_id for overview visualization")
     title, marker, eyebrow = _meta(config)
     vis = config.get("document_visualization") or {}
     data = make_data(config, tasks, rows, updates)
@@ -187,7 +211,7 @@ def publish(config: dict, tasks: dict, rows: dict, updates: dict, cli, allow_cre
         "gantt_view_id": config.get("gantt_view_id"),
         "priority_view_id": config.get("priority_view_id"),
         "stage_view_id": config.get("stage_view_id"),
-        "ai_view_id": config.get("ai_view_id"),
+        "ai_view_id": config.get("ai_view_id") or config.get("ai_gantt_view_id"),
         "tasklist_url": config.get("tasklist_url"),
         "title": title,
         "eyebrow": eyebrow,
@@ -199,50 +223,41 @@ def publish(config: dict, tasks: dict, rows: dict, updates: dict, cli, allow_cre
 
     state_dir = Path(tempfile.gettempdir()) / f"soar-devflow-views-{os.getuid()}"
     state_dir.mkdir(mode=0o700, exist_ok=True)
-    state_file = state_dir / f"{config['document_id']}.json"
+    state_file = state_dir / f"{doc_id}.json"
     state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
     if state.get("checksum") == checksum and not allow_create:
         return {"status": "unchanged", "tasks": len(data)}
 
-    document = cli(config, ["docs", "+fetch", "--doc", config["document_id"], "--detail", "full"])["document"]
-    block_id = find_widget(document, title, marker)
-    if not block_id and not allow_create:
-        raise RuntimeError("Task overview block was removed; pass --allow-create-overview to insert it")
-
-    offset = float(config.get("timezone_offset_hours", 8))
-    tz = timezone(timedelta(hours=offset))
-    sign = "+" if offset >= 0 else "-"
-    generated = datetime.now(tz).strftime(f"%Y-%m-%d %H:%M UTC{sign}{abs(int(offset))}")
-
     with tempfile.TemporaryDirectory(prefix="soar-devflow-view-") as directory:
-        path = Path(directory) / "overview.html"
+        dir_path = Path(directory)
+        document = cli(config, ["docs", "+fetch", "--doc", doc_id, "--detail", "full"], cwd=directory)["document"]
+        block_id = find_widget(document, title, marker, fetch_dir=dir_path)
+        if not block_id and not allow_create:
+            raise RuntimeError("Task overview block was removed; pass --allow-create-overview to insert it")
+
+        offset = float(config.get("timezone_offset_hours", 8))
+        tz = timezone(timedelta(hours=offset))
+        sign = "+" if offset >= 0 else "-"
+        generated = datetime.now(tz).strftime(f"%Y-%m-%d %H:%M UTC{sign}{abs(int(offset))}")
+
+        path = dir_path / "overview.html"
         path.write_text(render(data, config, generated), encoding="utf-8")
         args = [
             "docs", "+update",
-            "--doc", config["document_id"],
+            "--doc", doc_id,
             "--doc-format", "xml",
             "--content", '<html5-block path="@./overview.html"/>',
         ]
         if block_id:
             args += ["--command", "block_replace", "--block-id", block_id]
         else:
-            blocks = list(ET.fromstring("<root>" + document["content"] + "</root>"))
-            bookmark_block = next((x for x in blocks if x.tag == "bookmark" and x.attrib.get("id")), None)
-            h1_idx = next((idx for idx, x in enumerate(blocks) if x.tag == "h1"), None)
-            if bookmark_block is not None:
-                anchor_id = bookmark_block.attrib["id"]
-            else:
-                anchor_id = (
-                    blocks[h1_idx - 1].attrib["id"]
-                    if (h1_idx and h1_idx > 0)
-                    else (blocks[0].attrib["id"] if blocks else "0")
-                )
+            anchor_id = select_insert_anchor(document)
             args += ["--command", "block_insert_after", "--block-id", anchor_id]
         result = cli(config, args, cwd=directory)
-    if result.get("result") != "success" or result.get("warnings"):
-        raise RuntimeError(f"Visual overview update did not fully succeed: {result}")
-    check = cli(config, ["docs", "+fetch", "--doc", config["document_id"], "--detail", "full"])["document"]
-    verified_id = find_widget(check, title, marker)
+        if result.get("result") != "success" or result.get("warnings"):
+            raise RuntimeError(f"Visual overview update did not fully succeed: {result}")
+        check = cli(config, ["docs", "+fetch", "--doc", doc_id, "--detail", "full"], cwd=directory)["document"]
+        verified_id = find_widget(check, title, marker, fetch_dir=dir_path)
     if not verified_id:
         raise RuntimeError("Updated overview not found on readback")
     state_file.write_text(

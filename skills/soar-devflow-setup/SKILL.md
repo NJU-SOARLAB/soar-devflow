@@ -57,7 +57,7 @@ python3 <soar-devflow-repo>/skills/soar-devflow-setup/scripts/install_skills.py 
      python3 <skills_dir>/soar-devflow-setup/scripts/init_feishu_project.py \
        --spec /tmp/soar-devflow-init.json --dry-run
      ```
-   - 经用户确认后去掉 `--dry-run` 执行：自动在知识库（默认个人知识库 `my_library`）内按两层树形组织所有文档（`<项目名> 研发统筹` → `[精选架构文档, 任务汇总与推进总览]` → `[研发推进表 (Base), <PREFIX>-00 ~ <PREFIX>-NN]`），写出 `.soar-devflow/tasks.json`（含 `space_id`、`parent_node_token`、`hub_node_token`、`document_node_token`）、`.soar-devflow/task_documents.json` 与（如提供群号）`.soar-devflow/notifications.json`，并运行首次同步在书签卡下方生成 HTML5 互动总览块。
+   - 经用户确认后去掉 `--dry-run` 执行：自动在知识库（默认个人知识库 `my_library`）内按树形组织所有文档（`<项目名> 研发统筹` → `[精选架构文档, 任务汇总与推进总览]` → `[研发推进表 (Base), <PREFIX>-00, 主任务文档 → 子任务文档]`），写出标准 schema 的 `.soar-devflow/tasks.json`（含 `space_id`、`parent_node_token`、`hub_node_token`、`document_id`、`document_node_token`、`base_node_token`、`base_wiki_url`、`document_visualization` 与 `document_task_sections`）、`.soar-devflow/task_documents.json` 与（如提供群号）`.soar-devflow/notifications.json`，并自动完成首轮建行 + 次轮回填，确保书签卡下方立即可见 HTML5 互动总览块（TODO 看板 + 双时间轴甘特图）。**严禁**手工拼写缺字段或自创键名（如 `overview_document_id` / `ai_gantt_view_id`）的半成品 `tasks.json`，若接入已有飞书资源须严格对照 [config-schema.md](references/config-schema.md)。
 2. **初始化 VitePress 文档站**（若启用）：
    ```bash
    python3 <skills_dir>/soar-devflow-setup/scripts/init_docs_site.py \

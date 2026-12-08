@@ -78,7 +78,8 @@ class ReconcileSectionsTests(unittest.TestCase):
         tasks = {
             "guid": {"summary": "[PRJ-1] Existing", "completed_at": "0", "_category": "算法"},
             "g_open": {"summary": "[PRJ-2] New Open", "completed_at": "0", "_category": "算法", "url": "https://applink.feishu.cn/client/todo/detail?guid=g_open"},
-            "g_done": {"summary": "[PRJ-3] New Done", "completed_at": "999", "_category": "算法", "url": "https://applink.feishu.cn/client/todo/detail?guid=g_done"},
+            "g_done_b": {"summary": "[PRJ-3B] New Done Sub", "completed_at": "999", "_category": "算法", "url": "https://applink.feishu.cn/client/todo/detail?guid=g_done_b"},
+            "g_done_a": {"summary": "[PRJ-3] New Done Main", "completed_at": "999", "_category": "算法", "url": "https://applink.feishu.cn/client/todo/detail?guid=g_done_a"},
         }
         res = reconcile(
             {"document_id": "doc"},
@@ -87,13 +88,16 @@ class ReconcileSectionsTests(unittest.TestCase):
             doc_urls={"g_open": "https://example.feishu.cn/wiki/open_doc"},
         )
         self.assertEqual(res["status"], "updated")
-        self.assertEqual(res["mounted_tasks"], 2)
+        self.assertEqual(res["mounted_tasks"], 3)
         self.assertEqual(res["unmounted_tasks"], [])
-        self.assertEqual(res["mounted_without_doc"], ["g_done"])
+        self.assertEqual(res["mounted_without_doc"], ["g_done_a", "g_done_b"])
         _, entries, _ = parse(state)
         self.assertEqual(entries["g_open"]["key"], (False, "算法"))
         self.assertEqual(entries["g_open"]["url"], "https://example.feishu.cn/wiki/open_doc")
-        self.assertEqual(entries["g_done"]["key"], (True, "算法"))
+        self.assertEqual(entries["g_done_a"]["key"], (True, "算法"))
+        self.assertEqual(entries["g_done_b"]["key"], (True, "算法"))
+        # Main task PRJ-3 must appear BEFORE subtask PRJ-3B visually inside the document
+        self.assertLess(state["content"].index('task-id="g_done_a"'), state["content"].index('task-id="g_done_b"'))
 
     def test_tolerates_group_heading_nested_in_preceding_paragraph(self):
         doc = {
@@ -105,6 +109,31 @@ class ReconcileSectionsTests(unittest.TestCase):
         self.assertEqual(set(groups), {False, True})
         self.assertIn((False, "算法"), headings)
         self.assertEqual(entries["guid"]["key"], (False, "算法"))
+
+    def test_completed_default_folded_folds_completed_category_headings(self):
+        state = {"content": make_doc(active=True)["content"]}
+        folded_calls = []
+
+        def cli(config, args):
+            if args[:2] == ["docs", "+fetch"]:
+                return {"document": dict(state)}
+            if args[:2] == ["docs", "+update"]:
+                # Move active pair into completed section dc
+                pair = '<task id="t" task-id="guid"/><p id="p">任务文档：<a href="https://example.feishu.cn/wiki/doc">PRJ-1</a></p>'
+                state["content"] = state["content"].replace(pair, "", 1).replace('<h2 id="dc">算法</h2>', '<h2 id="dc">算法</h2>' + pair)
+                return {"result": "success"}
+            if args[:2] == ["api", "PATCH"] and "batch_update" in args[2]:
+                body = __import__("json").loads(args[args.index("--data") + 1])
+                ids = [r["block_id"] for r in body["requests"]]
+                folded_calls.append(ids)
+                return {"blocks": [{"block_id": bid, "heading2": {"style": {"folded": True}}} for bid in ids]}
+            raise AssertionError(f"Unexpected call: {args}")
+
+        cfg = {"document_id": "doc", "document_task_sections": {"enabled": True, "completed_default_folded": True}}
+        res = reconcile(cfg, {"guid": {"completed_at": "999", "_category": "算法"}}, cli)
+        self.assertEqual(res["status"], "updated")
+        self.assertEqual(res["folded_headings"], 1)
+        self.assertEqual(folded_calls, [["dc"]])
 
 
 if __name__ == "__main__":

@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 DEFAULT_SECTIONS = ["架构与内核", "核心业务", "接口与工具", "验证与发布"]
 DEFAULT_STAGES = [
@@ -121,32 +122,36 @@ def build_overview_xml(
     gantt_view_id: str = "",
     ai_view_id: str = "",
     kanban_view_id: str = "",
+    priority_view_id: str = "",
     base_wiki_url: str = "",
     hub_url: str = "",
+    minor_id: str = "",
 ) -> str:
     def esc(s: str) -> str:
         return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
-    lines = []
+    lines: list[str] = []
     if tasklist_url:
         lines.append(
             f'<bookmark name="{esc(project)} · 研发任务 TODO（按领域分组）" href="{esc(tasklist_url)}"></bookmark>'
         )
 
-    nav_links = []
+    nav_links: list[str] = []
     base_prefix = f"{base_url}?table={table_id}" if (base_url and table_id) else ""
-    if base_prefix and stage_view_id:
-        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(stage_view_id)}">按阶段查看</a>')
-    if base_prefix and gantt_view_id:
-        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(gantt_view_id)}">甘特排期</a>')
-    if base_prefix and ai_view_id:
-        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(ai_view_id)}">AI 甘特</a>')
-    if base_prefix and kanban_view_id:
-        nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(kanban_view_id)}">验收看板</a>')
+    for label, vid in (
+        ("按阶段查看", stage_view_id),
+        ("甘特排期", gantt_view_id),
+        ("AI 甘特", ai_view_id),
+        ("验收看板", kanban_view_id),
+        ("优先级看板", priority_view_id),
+    ):
+        if base_prefix and vid:
+            nav_links.append(f'<a href="{esc(base_prefix)}&amp;view={esc(vid)}">{esc(label)}</a>')
     if base_wiki_url or base_url:
         nav_links.append(f'<a href="{esc(base_wiki_url or base_url)}">推进仪表盘</a>')
     if minor_url:
-        nav_links.append(f'<a href="{esc(minor_url)}">小修小补记录</a>')
+        minor_link_label = f"小修小补记录（{minor_id}）" if minor_id else "小修小补记录"
+        nav_links.append(f'<a href="{esc(minor_url)}">{esc(minor_link_label)}</a>')
     if nav_links:
         lines.append("<p>" + " · ".join(nav_links) + "</p>")
 
@@ -157,15 +162,16 @@ def build_overview_xml(
         "文档站和精选飞书资料从同源稿发布，不按每个任务重复写技术文档。</p>"
     )
     lines.append(
-        "<p>待办区保留未开始、进行中和待验收任务；已完成任务移至下方，按领域分类并默认折叠。"
+        "<p>待办区保留未开始、进行中和待人工验收任务；已完成任务移至下方，按领域分类并默认折叠。"
         "任务与详情链接一并保留，同步后自动归位。</p>"
     )
     lines.append("<h1>待办</h1>")
+    minor_label = minor_id or minor_title
     for sec in sections:
         lines.append(f"<h2>{esc(sec)}</h2>")
         if sec == minor_section and minor_guid:
             lines.append(f'<task task-id="{esc(minor_guid)}"/>')
-            lines.append(f'<p>任务文档：<a href="{esc(minor_url)}">{esc(minor_title)}</a></p>')
+            lines.append(f'<p>任务文档：<a href="{esc(minor_url)}">{esc(minor_label)}</a></p>')
     lines.append("<h1>已完成</h1>")
     for sec in sections:
         lines.append(f"<h2>{esc(sec)}</h2>")
@@ -330,7 +336,7 @@ def plan_summary(spec: dict) -> dict:
     }
 
 
-def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
+def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None, *, retry_delay: float = 2.0) -> dict:
     profile = spec.get("profile") or None
     project = spec["project"]
     prefix = spec["task_prefix"]
@@ -481,7 +487,9 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
             gantt_view_id=gantt_view_id,
             ai_view_id=ai_view_id,
             kanban_view_id=kanban_view_id,
+            priority_view_id=priority_view_id,
             hub_url=hub_url,
+            minor_id=minor_id,
         )
         overview_doc = cli_fn(profile, [
             "docs", "+create",
@@ -505,7 +513,7 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
                 b_move += ["--target-parent-token", overview_node_token or parent_node_token]
             moved_b = cli_fn(profile, b_move)
             base_node_token = _extract_token(moved_b, "node.node_token", "node_token", "wiki_node.node_token")
-            base_wiki_url = _wiki_url(moved_b, base_url, base_node_token)
+            base_wiki_url = _wiki_url(moved_b, base_url or overview_doc_url, base_node_token)
 
         m_move = ["wiki", "+move", "--obj-type", "docx", "--obj-token", minor_doc_id, "--target-space-id", space_id]
         if overview_node_token or parent_node_token:
@@ -526,32 +534,32 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
     minor_guid = _extract_token(minor_task_data, "task.guid", "guid")
     minor_task_url = _extract_token(minor_task_data, "task.url", "url") or f"https://applink.feishu.cn/client/todo/detail?guid={minor_guid}"
 
+    overview_xml = build_overview_xml(
+        project,
+        sections_list,
+        minor_guid,
+        minor_title,
+        minor_doc_url,
+        minor_section_name,
+        tasklist_url=tasklist_url,
+        base_url=base_url,
+        table_id=table_id,
+        stage_view_id=stage_view_id,
+        gantt_view_id=gantt_view_id,
+        ai_view_id=ai_view_id,
+        kanban_view_id=kanban_view_id,
+        priority_view_id=priority_view_id,
+        base_wiki_url=base_wiki_url,
+        hub_url=hub_url,
+        minor_id=minor_id,
+    )
     if space_id:
-        # Write final overview content with bookmark, quick-view nav (using final /wiki/ URLs),
-        # single-source note, and mounted minor-fix native task block.
-        final_overview_xml = build_overview_xml(
-            project,
-            sections_list,
-            minor_guid,
-            minor_title,
-            minor_doc_url,
-            minor_section_name,
-            tasklist_url=tasklist_url,
-            base_url=base_url,
-            table_id=table_id,
-            stage_view_id=stage_view_id,
-            gantt_view_id=gantt_view_id,
-            ai_view_id=ai_view_id,
-            kanban_view_id=kanban_view_id,
-            base_wiki_url=base_wiki_url,
-            hub_url=hub_url,
-        )
         cli_fn(profile, [
             "docs", "+update",
             "--doc", overview_doc_id,
             "--doc-format", "xml",
             "--command", "overwrite",
-            "--content", final_overview_xml,
+            "--content", overview_xml,
         ])
         if hub_doc_id:
             cli_fn(profile, [
@@ -568,23 +576,6 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
                 ),
             ])
     else:
-        overview_xml = build_overview_xml(
-            project,
-            sections_list,
-            minor_guid,
-            minor_title,
-            minor_doc_url,
-            minor_section_name,
-            tasklist_url=tasklist_url,
-            base_url=base_url,
-            table_id=table_id,
-            stage_view_id=stage_view_id,
-            gantt_view_id=gantt_view_id,
-            ai_view_id=ai_view_id,
-            kanban_view_id=kanban_view_id,
-            base_wiki_url=base_wiki_url,
-            hub_url=hub_url,
-        )
         overview_doc = cli_fn(profile, [
             "docs", "+create",
             "--title", f"{project} 任务汇总与推进总览",
@@ -620,8 +611,9 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
         "tasklist_guid": tasklist_guid,
         "tasklist_url": tasklist_url,
         "base_token": base_token,
-        "base_node_token": base_node_token,
         "base_url": base_url,
+        "base_node_token": base_node_token,
+        "base_wiki_url": base_wiki_url,
         "table_id": table_id,
         "kanban_view_id": kanban_view_id,
         "stage_view_id": stage_view_id,
@@ -695,6 +687,14 @@ def bootstrap(spec: dict, cli_fn=run_cli, sync_fn=None) -> dict:
     sync_result = None
     if sync_fn is not None:
         sync_result = sync_fn(tasks_config)
+        # First sync creates missing Base rows and exits early for async visibility; run follow-up
+        # passes so links, HTML5 Kanban+Gantt overview block, and section folding complete immediately.
+        for attempt in range(3):
+            if not (isinstance(sync_result, dict) and sync_result.get("next_run_updates_links")):
+                break
+            if retry_delay > 0:
+                time.sleep(retry_delay * (attempt + 1))
+            sync_result = sync_fn(tasks_config)
 
     return {
         "dry_run": False,
@@ -747,7 +747,22 @@ def main() -> None:
         if tasks_scripts not in sys.path:
             sys.path.insert(0, tasks_scripts)
         from sync_tasks import sync as run_sync
-        sync_fn = lambda cfg: run_sync(cfg, dry_run=False, allow_create_overview=True, seed_process_fields=True)
+        sync_fn = lambda cfg: run_sync(
+            cfg,
+            dry_run=False,
+            allow_create_overview=True,
+            seed_process_fields=True,
+            task_docs={
+                t["guid"]: {
+                    "id": t["id"],
+                    "doc_id": t.get("doc_id", ""),
+                    "node_token": t.get("node_token", ""),
+                    "url": t.get("doc_url", ""),
+                }
+                for t in cfg.get("tasks", [])
+                if t.get("guid")
+            },
+        )
 
     result = bootstrap(spec, cli_fn=run_cli, sync_fn=sync_fn)
     print(json.dumps(result, ensure_ascii=False, indent=2))

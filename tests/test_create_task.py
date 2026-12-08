@@ -174,6 +174,98 @@ class CreateTaskTests(unittest.TestCase):
         self.assertEqual(len(dep_calls), 1)
         self.assertEqual(dep_calls[0][2], "/open-apis/task/v2/tasks/guid-dep/add_dependencies")
 
+    def test_subtask_nests_wiki_doc_under_parent_task_node_from_local_docs_or_remote(self):
+        cfg = self.base_config()
+        move_targets = []
+
+        def fake_cli(config, args, cwd=None):
+            if args[:3] == ["task", "tasklists", "tasks"]:
+                return {"items": [{"guid": "parent-g1", "summary": "[PRJ-01] Main Task"}], "has_more": False}
+            if args[:3] == ["task", "sections", "list"]:
+                return {"items": [{"guid": "sec-core", "name": "内核"}], "has_more": False}
+            if args[:3] == ["task", "tasks", "get"]:
+                return {
+                    "task": {
+                        "guid": "parent-g2",
+                        "description": "详情、进度与验收记录见任务文档：https://example.feishu.cn/wiki/remoteParentNode",
+                    }
+                }
+            if args[:2] == ["docs", "+create"]:
+                return {"document": {"document_id": "sub-doc-1", "url": "https://example.feishu.cn/docx/sub-doc-1"}}
+            if args[:2] == ["wiki", "+move"]:
+                move_targets.append(args[args.index("--target-parent-token") + 1])
+                return {"node": {"node_token": "sub-node-1"}}
+            if args[:3] == ["task", "subtasks", "create"]:
+                return {"subtask": {"guid": "sub-g1", "url": "https://applink.feishu.cn/client/todo/detail?guid=sub-g1"}}
+            raise AssertionError(f"Unexpected call: {args}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / ".soar-devflow/tasks.json"
+            cfg_path.parent.mkdir(parents=True)
+            cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+            (cfg_path.parent / "task_documents.json").write_text(
+                json.dumps({
+                    "parent-g1": {
+                        "id": "PRJ-01",
+                        "node_token": "parentNodeLocal",
+                        "url": "https://example.feishu.cn/wiki/parentNodeLocal",
+                    }
+                }),
+                encoding="utf-8",
+            )
+
+            # 1. Local task_documents.json hit -> subtask Wiki doc nests under parentNodeLocal
+            res = ct.create_task(
+                cfg,
+                config_path=cfg_path,
+                title="子任务 A",
+                section="内核",
+                task_id="PRJ-01A",
+                parent_guid="parent-g1",
+                skip_overview_mount=True,
+                cli_fn=fake_cli,
+            )
+            self.assertEqual(res["wiki_parent_token"], "parentNodeLocal")
+            self.assertEqual(res["wiki_parent_source"], "parent_task")
+            self.assertEqual(move_targets[-1], "parentNodeLocal")
+
+            # 2. Remote fallback (not in task_documents.json) -> extracts /wiki/remoteParentNode
+            plan = ct.create_task(
+                cfg,
+                config_path=cfg_path,
+                title="子任务 B",
+                section="内核",
+                task_id="PRJ-02A",
+                parent_guid="parent-g2",
+                dry_run=True,
+                cli_fn=fake_cli,
+            )
+            self.assertEqual(plan["wiki_parent_token"], "remoteParentNode")
+            self.assertEqual(plan["wiki_parent_source"], "parent_task")
+
+    def test_main_task_supports_overview_node_token_alias(self):
+        cfg = {
+            "project": "alias-proj",
+            "task_prefix": "AL",
+            "space_id": "70001",
+            "overview_document_id": "ov-doc-alias",
+            "overview_node_token": "ov-node-alias",
+            "tasklist_guid": "tl-1",
+            "sections": {"内核": "sec-core"},
+        }
+
+        def fake_cli(config, args, cwd=None):
+            if args[:3] == ["task", "tasklists", "tasks"]:
+                return {"items": [], "has_more": False}
+            if args[:3] == ["task", "sections", "list"]:
+                return {"items": [{"guid": "sec-core", "name": "内核"}], "has_more": False}
+            raise AssertionError(args)
+
+        plan = ct.create_task(cfg, title="主任务", section="内核", dry_run=True, cli_fn=fake_cli)
+        self.assertEqual(plan["wiki_parent_token"], "ov-node-alias")
+        self.assertEqual(plan["wiki_parent_source"], "overview_doc")
+        self.assertEqual(plan["overview_document_id"], "ov-doc-alias")
+
 
 if __name__ == "__main__":
     unittest.main()

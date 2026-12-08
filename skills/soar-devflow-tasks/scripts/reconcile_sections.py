@@ -133,8 +133,9 @@ def plan_mounts(document: dict, tasks: dict, config: dict | None = None) -> dict
     headings, entries, _ = parse(document, config)
     mounts: dict[tuple[bool, str], list[str]] = {}
     unmounted = [guid for guid in tasks if guid not in entries]
-    # Sort descending so block_insert_after (which inserts immediately below h2) yields ascending order visually.
-    for guid in sorted(unmounted, key=lambda g: _sort_key_for_task(tasks[g]), reverse=True):
+    # Keep ascending ID order within each group; chunked block_insert_after inserts chunks in reverse
+    # so the resulting visual order under each <h2> is ascending (e.g. SL-01, SL-01A, SL-01B, ...).
+    for guid in sorted(unmounted, key=lambda g: _sort_key_for_task(tasks[g])):
         task = tasks[guid]
         target = (bool(int(task.get("completed_at") or 0)), task["_category"])
         if target not in headings:
@@ -143,12 +144,16 @@ def plan_mounts(document: dict, tasks: dict, config: dict | None = None) -> dict
     return mounts
 
 
+def _doc_id(config: dict) -> str:
+    return config.get("document_id") or config.get("overview_document_id") or ""
+
+
 def fetch(config: dict, cli):
-    return cli(config, ["docs", "+fetch", "--doc", config["document_id"], "--detail", "full"])["document"]
+    return cli(config, ["docs", "+fetch", "--doc", _doc_id(config), "--detail", "full"])["document"]
 
 
 def checked_update(config: dict, cli, args: list[str]):
-    result = cli(config, ["docs", "+update", "--doc", config["document_id"], *args])
+    result = cli(config, ["docs", "+update", "--doc", _doc_id(config), *args])
     if result.get("result") != "success" or result.get("warnings"):
         raise RuntimeError("Task section update did not fully succeed: " + str(result))
     return result
@@ -166,7 +171,7 @@ def fold_headings(config: dict, cli, block_ids: list[str]):
         config,
         [
             "api", "PATCH",
-            "/open-apis/docx/v1/documents/" + config["document_id"] + "/blocks/batch_update",
+            "/open-apis/docx/v1/documents/" + _doc_id(config) + "/blocks/batch_update",
             "--data", json.dumps(body),
         ],
     )
@@ -244,8 +249,10 @@ def reconcile(
         for target, guids in mounts.items():
             headings, current_before_mount, _ = parse(document, config)
             # Chunk inserts so each DocxXML payload stays compact and reliable.
-            for start in range(0, len(guids), 10):
-                batch = guids[start:start + 10]
+            # Insert later chunks first (each block_insert_after places immediately under <h2>)
+            # so the final visual order is ascending (e.g. PRJ-01, PRJ-01A, PRJ-01B, ...).
+            chunks = [guids[start:start + 10] for start in range(0, len(guids), 10)]
+            for batch in reversed(chunks):
                 xml_chunks = []
                 for guid in batch:
                     task = tasks[guid]
@@ -284,7 +291,19 @@ def reconcile(
     remaining, _ = plan(document, tasks, config)
     if remaining:
         raise RuntimeError("Task grouping did not converge")
-    _, final_entries, _ = parse(document, config)
+    final_headings, final_entries, _ = parse(document, config)
+    folded_count = 0
+    if sec_cfg.get("completed_default_folded"):
+        completed_targets = sorted(
+            {
+                final_headings[(True, cat)]
+                for (done, cat) in (*moves.keys(), *mounts.keys())
+                if done and (True, cat) in final_headings
+            }
+        )
+        if completed_targets:
+            fold_headings(config, cli, completed_targets)
+            folded_count = len(completed_targets)
     result = {
         "status": "updated",
         "tasks": len(final_entries),
@@ -294,6 +313,8 @@ def reconcile(
         "unlisted_references_preserved": unknown,
         "unmounted_tasks": sorted(set(tasks) - set(final_entries)),
     }
+    if folded_count:
+        result["folded_headings"] = folded_count
     if mounted_without_doc:
         result["mounted_without_doc"] = sorted(mounted_without_doc)
     return result

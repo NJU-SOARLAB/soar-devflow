@@ -85,16 +85,36 @@ class InitFeishuProjectTests(unittest.TestCase):
                 "timezone_offset_hours": 8,
                 "output_dir": str(Path(tmp) / ".soar-devflow"),
             }
-            res = init_mod.bootstrap(spec, cli_fn=fake_cli, sync_fn=lambda cfg: {"synced": True})
+            sync_calls = []
+
+            def two_pass_sync(cfg):
+                sync_calls.append(cfg["document_id"])
+                if len(sync_calls) == 1:
+                    return {"tasks": 1, "new_rows": 1, "next_run_updates_links": True}
+                return {"tasks": 1, "updated_rows": 1, "visualization": {"status": "updated"}}
+
+            res = init_mod.bootstrap(spec, cli_fn=fake_cli, sync_fn=two_pass_sync, retry_delay=0)
             self.assertEqual(res["tasklist_guid"], "tl-1")
-            self.assertEqual(res["sync_result"], {"synced": True})
+            self.assertEqual(len(sync_calls), 2)
+            self.assertEqual(res["sync_result"]["visualization"]["status"], "updated")
             tasks_cfg = json.loads(Path(res["tasks_config"]).read_text(encoding="utf-8"))
             self.assertEqual(tasks_cfg["minor_fixes_task_id"], "ATL-00")
             self.assertEqual(tasks_cfg["document_node_token"], "node-doc-2")
+            self.assertEqual(tasks_cfg["base_node_token"], "node-b-1")
+            self.assertEqual(tasks_cfg["base_wiki_url"], "https://example.feishu.cn/wiki/node-b-1")
             self.assertEqual(tasks_cfg["document_visualization"]["marker"], "atlas-sim-overview-v1")
-            # Verify minor_task description & overview link both use the post-move /wiki/ URL
+            # Verify minor_task description & overwritten overview doc include bookmark, Base views, and /wiki/ URLs
             self.assertIn("https://example.feishu.cn/wiki/node-doc-1", created_task_payloads[0]["description"])
-            self.assertTrue(updated_doc_contents and "https://example.feishu.cn/wiki/node-doc-1" in updated_doc_contents[0])
+            self.assertTrue(updated_doc_contents)
+            ov_xml = updated_doc_contents[0]
+            self.assertIn('<bookmark name="Atlas Sim · 研发任务 TODO（按领域分组）"', ov_xml)
+            self.assertIn("https://applink.feishu.cn/client/todo/task_list?guid=tl-1", ov_xml)
+            self.assertIn("按阶段查看", ov_xml)
+            self.assertIn("甘特排期", ov_xml)
+            self.assertIn("AI 甘特", ov_xml)
+            self.assertIn("优先级看板", ov_xml)
+            self.assertIn("https://example.feishu.cn/wiki/node-b-1", ov_xml)
+            self.assertIn("https://example.feishu.cn/wiki/node-doc-1", ov_xml)
             notify_cfg = json.loads(Path(res["notifications_config"]).read_text(encoding="utf-8"))
             self.assertEqual(notify_cfg["mode"], "agent")
             self.assertEqual(notify_cfg["chat_id"], "oc_example_chat")
