@@ -168,6 +168,7 @@ def scaffold(
 
     # Write local docs.json config
     docs_cfg = {
+        "mode": "vitepress",
         "site_dir": site_rel,
         "languages": languages,
         "root_language": root_lang,

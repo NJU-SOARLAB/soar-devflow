@@ -1,6 +1,6 @@
 ---
 translationKey: reference/config-schema
-sourceRevision: 2
+sourceRevision: 3
 ---
 
 # 配置文件说明
@@ -10,12 +10,13 @@ sourceRevision: 2
 ```mermaid
 flowchart LR
   Repo["你的项目仓库"]
-  T[".soar-devflow/tasks.json<br/>飞书清单 · 多维表格 · 视图 · 阶段列表"]
+  T[".soar-devflow/tasks.json<br/>飞书清单 · 多维表格 · 视图 · 阶段 · 过程/结果坐标"]
   N[".soar-devflow/notifications.json<br/>通知群号 · 本地去重记录路径"]
-  D[".soar-devflow/docs.json<br/>文档站目录 · 语言 · 检查规则"]
-  C["docs/site/coverage.json<br/>页面目录 · 版本号 · 小标题锚点"]
+  D[".soar-devflow/docs.json<br/>mode: vitepress 或 feishu-wiki<br/>目录 · 检查规则 · 双树隔离防线"]
+  C["docs/site/coverage.json<br/>（仅 vitepress 模式）页面目录 · 版本号 · 锚点"]
 
-  Repo --> T & N & D & C
+  Repo --> T & N & D
+  D -->|vitepress| C
 ```
 
 ## `.soar-devflow/tasks.json` {#tasks-json}
@@ -28,10 +29,13 @@ flowchart LR
 | `task_prefix` | string | 是 | 任务编号前缀（如 `NOV`、`CORE`），用于提交记录和 `<前缀>-00` 滚动小修任务 |
 | `profile` | string | 否 | `lark-cli` 的 profile 名字；留空就用默认登录账号 |
 | `timezone` / `timezone_offset_hours` | string / number | 否 | 时区设置，默认 `Asia/Shanghai` 与 `8` |
+| `docs_mode` | string | 否 | 结果文档模式：`"vitepress"`、`"feishu-wiki"` 或 `"none"` |
 | `tasklist_guid` / `tasklist_url` | string | 是 | 飞书原生任务清单 ID 与打开链接 |
 | `base_token` / `base_url` / `table_id` | string | 是 | 飞书多维表格 ID、链接与数据表 ID |
 | `kanban_view_id` / `stage_view_id` / `priority_view_id` / `gantt_view_id` / `ai_view_id` | string | 否 | 多维表格里各个看板与甘特视图的 ID，用来生成跳转按钮 |
-| `document_id` / `document_url` | string | 否 | 项目汇总页文档 ID 与链接 |
+| `hub_doc_id` / `hub_node_token` / `hub_url` | string | 否 | 项目统筹总入口节点坐标（结果树与过程汇总页在其下平级分立） |
+| `document_id` / `document_node_token` / `document_url` | string | 否 | 项目**过程管理**汇总页文档 ID、Wiki 节点 token 与链接 |
+| `results_doc_id` / `results_node_token` / `results_url` | string | 否 | `feishu-wiki` 模式下独立**结果管理文档树**根节点坐标（强制不得与 `document_node_token` 相同） |
 | `minor_fixes_task_id` / `minor_fixes_guid` / `minor_fixes_url` | string | 否 | 日常小修滚动记录的任务编号、GUID 与文档链接 |
 | `stages` | string[] | 否 | 项目阶段顺序列表，决定看板列的排列顺序与默认颜色 |
 | `document_visualization` | object | 否 | 汇总页嵌入式 HTML5 看板的标题、标识与默认分组方式 |
@@ -55,10 +59,13 @@ flowchart LR
 
 ## `.soar-devflow/docs.json` {#docs-json}
 
-运行 `init_docs_site.py` 会自动生成这份文件，用来告诉文档检查和截图脚本怎么工作：
+通过 `mode` 字段区分两种结果文档形态（省略 `mode` 时默认 `"vitepress"`，向后兼容既有配置）：
+
+### 模式一：`mode: "vitepress"`（由 `init_docs_site.py` 生成）
 
 | 字段 | 类型 | 必填 | 作用 |
 | --- | --- | --- | --- |
+| `mode` | string | 否 | `"vitepress"`（默认值） |
 | `site_dir` | string | 是 | VitePress 文档源目录（如 `docs/site`） |
 | `languages` | string[] | 是 | 语言列表，比如单中文填 `["zh"]`，中英双语填 `["zh", "en"]` |
 | `root_language` | string | 否 | 如果默认语言直接放在 `site_dir/` 根目录（而不是 `site_dir/zh/`），填 `"zh"` |
@@ -68,9 +75,21 @@ flowchart LR
 | `help_map_file` | string | 否 | 可选：界面上的帮助按钮 `?` 到文档章节锚点的映射表路径 |
 | `shots` | object | 否 | 自动网页截图的清单目录、输出目录和前端本地预览地址 |
 
+### 模式二：`mode: "feishu-wiki"`（由 `init_feishu_project.py --docs-mode feishu-wiki` 或 `init_feishu_docs.py` 生成）
+
+完整示例见 `skills/soar-devflow-docs/assets/docs.feishu-wiki.example.json`：
+
+| 字段 | 类型 | 必填 | 作用 |
+| --- | --- | --- | --- |
+| `mode` | string | 是 | 固定填 `"feishu-wiki"` |
+| `local_docs_dirs` | string[] | 是 | 仓库内本地 Markdown 源稿目录列表（相对仓库根，如 `["docs"]`） |
+| `feishu_wiki` | object | 是 | 结果文档树坐标：`space_id`、`parent_node_token`、`root_node_token`、`root_doc_id`、`root_url`、`root_title` 以及对照的 `process_overview_node_token` |
+| `separation` | object | 否 | 过程/结果强隔离配置：`enforce_separate_from_process`（默认 `true`）与 `disallowed_parent_tokens` |
+| `documents` | object[] | 否 | 已同步结果文档映射表，每项 `{ local_path, title, category, node_token, doc_id, parent_node_token, url }`，用于定点更新与门禁核查 |
+
 ## `coverage.json` 页面登记表 {#coverage-json}
 
-放在文档站目录里，登记每一篇正式文档属于哪个栏目、中英文标题叫什么、当前是第几版、以及哪些小标题锚点不能随便删改：
+仅在 `vitepress` 模式下使用，放在文档站目录里，登记每一篇正式文档属于哪个栏目、中英文标题叫什么、当前是第几版、以及哪些小标题锚点不能随便删改：
 
 ```json
 {

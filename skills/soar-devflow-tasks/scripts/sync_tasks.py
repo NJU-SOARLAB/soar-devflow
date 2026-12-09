@@ -40,6 +40,17 @@ def normalize_config(config: dict) -> dict:
     if not cfg.get("ai_view_id") and cfg.get("ai_gantt_view_id"):
         cfg["ai_view_id"] = cfg["ai_gantt_view_id"]
 
+    # Hard separation guard: process overview doc and Feishu result-doc tree root must never collide.
+    ov_node = str(cfg.get("document_node_token") or "").strip()
+    res_node = str(cfg.get("results_node_token") or "").strip()
+    ov_doc = str(cfg.get("document_id") or "").strip()
+    res_doc = str(cfg.get("results_doc_id") or "").strip()
+    if (ov_node and res_node and ov_node == res_node) or (ov_doc and res_doc and ov_doc == res_doc):
+        raise ValueError(
+            "Process overview document and Feishu result-documentation tree root must be separate "
+            "(document_node_token/document_id cannot equal results_node_token/results_doc_id)."
+        )
+
     if cfg.get("document_id"):
         if "document_visualization" not in cfg:
             vis = {"enabled": True}

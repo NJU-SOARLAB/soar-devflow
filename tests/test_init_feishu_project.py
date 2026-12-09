@@ -199,6 +199,141 @@ class InitFeishuProjectTests(unittest.TestCase):
             self.assertIn("https://example.feishu.cn/wiki/node-doc-2", hub_xml)
             self.assertIn("https://example.feishu.cn/wiki/node-b-2", hub_xml)
 
+    def test_bootstrap_feishu_wiki_docs_mode_creates_isolated_sibling_results_tree(self):
+        created_wiki_nodes = []
+        updated_docs = {}
+        view_counter = [0]
+        doc_counter = [0]
+
+        def fake_cli(profile, args, cwd=None):
+            cmd = tuple(args[:2])
+            if cmd == ("task", "+tasklist-create"):
+                return {"tasklist": {"guid": "tl-3", "url": "https://applink.feishu.cn/client/todo/task_list?guid=tl-3"}}
+            if cmd == ("task", "sections"):
+                name = json.loads(args[args.index("--data") + 1])["name"]
+                return {"section": {"guid": f"sec-{name}"}}
+            if cmd == ("base", "+base-create"):
+                return {"base_token": "b-3", "tables": [{"id": "tbl-3"}], "url": "https://example.feishu.cn/base/b-3"}
+            if cmd == ("base", "+field-create"):
+                return {"created": 2}
+            if cmd == ("base", "+view-create"):
+                view_counter[0] += 1
+                return {"view_id": f"vew-{view_counter[0]}"}
+            if cmd in (("base", "+view-set-group"), ("base", "+view-set-timebar")):
+                return {"ok": True}
+            if cmd == ("wiki", "spaces"):
+                return {"space": {"space_id": "70009", "space_type": "my_library"}}
+            if cmd == ("wiki", "+node-create"):
+                title = args[args.index("--title") + 1]
+                parent = args[args.index("--parent-node-token") + 1] if "--parent-node-token" in args else ""
+                idx = len(created_wiki_nodes) + 1
+                created_wiki_nodes.append((title, parent))
+                tok = "node-hub" if idx == 1 else "node-results"
+                obj = "doc-hub" if idx == 1 else "doc-results"
+                return {"node_token": tok, "obj_token": obj, "url": f"https://example.feishu.cn/wiki/{tok}"}
+            if cmd == ("docs", "+create"):
+                doc_counter[0] += 1
+                return {"document": {"document_id": f"doc-{doc_counter[0]}", "url": f"https://example.feishu.cn/docx/doc-{doc_counter[0]}"}}
+            if cmd == ("wiki", "+move"):
+                tok = args[args.index("--obj-token") + 1]
+                return {"node_token": f"node-{tok}", "url": f"https://example.feishu.cn/wiki/node-{tok}"}
+            if cmd == ("task", "tasks"):
+                return {"task": {"guid": "minor-guid-3", "url": "https://applink.feishu.cn/client/todo/detail?guid=minor-guid-3"}}
+            if cmd == ("docs", "+update"):
+                updated_docs[args[args.index("--doc") + 1]] = args[args.index("--content") + 1]
+                return {"result": "success"}
+            raise AssertionError(f"Unexpected command: {args}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = {
+                "project": "SLAM Lab",
+                "task_prefix": "SL",
+                "profile": "team",
+                "docs_mode": "feishu-wiki",
+                "local_docs_dirs": ["docs"],
+                "sections": ["前端", "后端"],
+                "stages": ["阶段一", "日常"],
+                "timezone": "Asia/Shanghai",
+                "timezone_offset_hours": 8,
+                "output_dir": str(Path(tmp) / ".soar-devflow"),
+            }
+            plan = init_mod.plan_summary(spec)
+            self.assertEqual(plan["docs_mode"], "feishu-wiki")
+            self.assertIn("results_doc_tree", plan["planned_remote_resources"])
+            self.assertTrue(plan["planned_remote_resources"]["results_doc_tree"]["isolated_from_process_overview"])
+            self.assertIn(f"{spec['output_dir']}/docs.json", plan["planned_local_files"])
+
+            res = init_mod.bootstrap(spec, cli_fn=fake_cli, sync_fn=lambda cfg: {"synced": True})
+            self.assertEqual(res["docs_mode"], "feishu-wiki")
+            self.assertEqual(res["results_node_token"], "node-results")
+            # Hub is created at root; results tree is created under hub (sibling of overview, NOT inside overview!)
+            self.assertEqual(created_wiki_nodes, [
+                ("SLAM Lab 研发统筹", ""),
+                ("SLAM Lab 技术文档与研究成果", "node-hub"),
+            ])
+            tasks_cfg = json.loads(Path(res["tasks_config"]).read_text(encoding="utf-8"))
+            self.assertEqual(tasks_cfg["docs_mode"], "feishu-wiki")
+            self.assertEqual(tasks_cfg["results_node_token"], "node-results")
+            self.assertNotEqual(tasks_cfg["results_node_token"], tasks_cfg["document_node_token"])
+
+            docs_cfg = json.loads(Path(res["docs_config"]).read_text(encoding="utf-8"))
+            self.assertEqual(docs_cfg["mode"], "feishu-wiki")
+            self.assertEqual(docs_cfg["feishu_wiki"]["root_node_token"], "node-results")
+            self.assertEqual(docs_cfg["feishu_wiki"]["process_overview_node_token"], "node-doc-2")
+            self.assertIn("node-doc-2", docs_cfg["separation"]["disallowed_parent_tokens"])
+
+            # Hub and overview both explicitly cross-link the separate result tree without mentioning docs/site/
+            self.assertIn("https://example.feishu.cn/wiki/node-results", updated_docs["doc-hub"])
+            self.assertIn("https://example.feishu.cn/wiki/node-results", updated_docs["doc-2"])
+            self.assertNotIn("docs/site/", updated_docs["doc-2"])
+
+    def test_bootstrap_feishu_wiki_rejects_docs_parent_equal_to_process_overview(self):
+        view_counter = [0]
+        doc_counter = [0]
+
+        def fake_cli(profile, args, cwd=None):
+            cmd = tuple(args[:2])
+            if cmd == ("task", "+tasklist-create"):
+                return {"tasklist": {"guid": "tl-4", "url": "https://applink.feishu.cn/client/todo/task_list?guid=tl-4"}}
+            if cmd == ("task", "sections"):
+                name = json.loads(args[args.index("--data") + 1])["name"]
+                return {"section": {"guid": f"sec-{name}"}}
+            if cmd == ("base", "+base-create"):
+                return {"base_token": "b-4", "tables": [{"id": "tbl-4"}], "url": "https://example.feishu.cn/base/b-4"}
+            if cmd == ("base", "+field-create"):
+                return {"created": 2}
+            if cmd == ("base", "+view-create"):
+                view_counter[0] += 1
+                return {"view_id": f"vew-{view_counter[0]}"}
+            if cmd in (("base", "+view-set-group"), ("base", "+view-set-timebar")):
+                return {"ok": True}
+            if cmd == ("docs", "+create"):
+                doc_counter[0] += 1
+                return {"document": {"document_id": f"doc-{doc_counter[0]}", "url": f"https://example.feishu.cn/docx/doc-{doc_counter[0]}"}}
+            if cmd == ("wiki", "+move"):
+                tok = args[args.index("--obj-token") + 1]
+                return {"node_token": f"node-{tok}", "url": f"https://example.feishu.cn/wiki/node-{tok}"}
+            if cmd == ("task", "tasks"):
+                return {"task": {"guid": "minor-guid-4", "url": "https://applink.feishu.cn/client/todo/detail?guid=minor-guid-4"}}
+            raise AssertionError(f"Unexpected command: {args}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = {
+                "project": "Bad Nest",
+                "task_prefix": "BN",
+                "space_id": "70001",
+                "parent_node_token": "root-node",
+                "docs_mode": "feishu-wiki",
+                "docs_parent_node_token": "node-doc-2",  # collides with overview node
+                "sections": ["核心"],
+                "stages": ["阶段一"],
+                "timezone": "Asia/Shanghai",
+                "timezone_offset_hours": 8,
+                "output_dir": str(Path(tmp) / ".soar-devflow"),
+            }
+            with self.assertRaisesRegex(ValueError, "Refusing to mix result docs into process management"):
+                init_mod.bootstrap(spec, cli_fn=fake_cli)
+
 
 if __name__ == "__main__":
     unittest.main()

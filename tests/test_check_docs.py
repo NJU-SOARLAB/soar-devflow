@@ -77,6 +77,74 @@ class CheckDocsTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "@include"):
                 cd.validate(root, site, cfg)
 
+    def test_feishu_wiki_mode_validates_local_docs_images_and_process_isolation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_dir = root / ".soar-devflow"
+            cfg_dir.mkdir(parents=True)
+            (root / "docs/figs").mkdir(parents=True)
+            (root / "docs/figs/arch.png").write_bytes(b"png")
+            (root / "docs/arch.md").write_text("# Architecture\n\n![Arch](figs/arch.png)\n", encoding="utf-8")
+
+            (cfg_dir / "tasks.json").write_text(json.dumps({
+                "project": "Demo",
+                "document_id": "doc-overview",
+                "document_node_token": "node-overview",
+            }), encoding="utf-8")
+            (cfg_dir / "task_documents.json").write_text(json.dumps({
+                "guid-1": {"id": "PRJ-01", "doc_id": "doc-task1", "node_token": "node-task1"},
+            }), encoding="utf-8")
+
+            docs_cfg_path = cfg_dir / "docs.json"
+            cfg = {
+                "mode": "feishu-wiki",
+                "local_docs_dirs": ["docs"],
+                "feishu_wiki": {
+                    "space_id": "70001",
+                    "parent_node_token": "node-hub",
+                    "root_node_token": "node-results",
+                    "root_doc_id": "doc-results",
+                    "root_url": "https://example.feishu.cn/wiki/node-results",
+                    "process_overview_node_token": "node-overview",
+                },
+                "separation": {
+                    "enforce_separate_from_process": True,
+                    "disallowed_parent_tokens": ["node-overview"],
+                },
+                "documents": [
+                    {
+                        "local_path": "docs/arch.md",
+                        "title": "Architecture",
+                        "category": "reference",
+                        "node_token": "node-arch",
+                        "doc_id": "doc-arch",
+                        "parent_node_token": "node-results",
+                        "url": "https://example.feishu.cn/wiki/node-arch",
+                    }
+                ],
+            }
+            report = cd.validate_feishu_wiki(root, cfg, config_path=docs_cfg_path)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["mode"], "feishu-wiki")
+            self.assertEqual(report["registered_documents"], 1)
+
+            # Mixing a result doc under process overview fails closed
+            bad_cfg = json.loads(json.dumps(cfg))
+            bad_cfg["documents"][0]["parent_node_token"] = "node-overview"
+            with self.assertRaisesRegex(ValueError, "mixes result documentation into process-management tree"):
+                cd.validate_feishu_wiki(root, bad_cfg, config_path=docs_cfg_path)
+
+            # Reusing a task doc as a result doc fails closed
+            bad_cfg2 = json.loads(json.dumps(cfg))
+            bad_cfg2["documents"][0]["node_token"] = "node-task1"
+            with self.assertRaisesRegex(ValueError, "mixes result documentation into process-management tree"):
+                cd.validate_feishu_wiki(root, bad_cfg2, config_path=docs_cfg_path)
+
+            # Missing local image fails closed
+            (root / "docs/arch.md").write_text("# Architecture\n\n![Missing](figs/missing.png)\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Missing local image"):
+                cd.validate_feishu_wiki(root, cfg, config_path=docs_cfg_path)
+
 
 if __name__ == "__main__":
     unittest.main()

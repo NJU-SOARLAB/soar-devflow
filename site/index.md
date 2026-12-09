@@ -4,7 +4,7 @@ layout: home
 hero:
   name: SOAR DevFlow
   text: 大项目开发的进度管理与技术文档工作流
-  tagline: 源自机器人复杂系统 Vibe 开发实战：一边用飞书把任务、排期和真实验收管明白，一边用 VitePress 写出清楚耐读的教程与设计文档。
+  tagline: 源自机器人复杂系统 Vibe 开发实战：一边用飞书把任务、排期和真实验收管明白，一边按项目体量选用 VitePress 文档站或独立飞书结果文档树沉淀技术成果。
   image:
     src: /logo.png
     alt: SOAR DevFlow Logo
@@ -26,8 +26,8 @@ features:
     details: AI 几小时写完代码，但人审方案、上设备测试往往要几天。内置交互式看板与双时间轴甘特图，不再把两件事糊在一张表里。
   - title: 不把“刚写完代码”当“已完成”
     details: 自动测试能完全覆盖且跑通的才关单；需要人看或真机验证的保持未完成，做完自动往飞书群发一条带证据的交付提醒。
-  - title: 代码库只留真正有用的教程与文档
-    details: 过程记录留在飞书，不在代码库堆满过期的 TODO.md。内置教程/说明模板、自动网页截图标号工具，以及防断链缺图的检查脚本。
+  - title: 结果文档按需二选一，与过程彻底分离
+    details: 大型开源项目用 VitePress 独立文档站，科研与内部项目用本地 Markdown + 独立飞书结果树——即便都在飞书，结果树也与过程任务树严格隔离。
 ---
 
 <div class="sd-home-section">

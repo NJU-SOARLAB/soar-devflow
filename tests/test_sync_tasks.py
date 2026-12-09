@@ -211,6 +211,24 @@ class SyncTasksTests(unittest.TestCase):
         self.assertEqual(noop["status"], "unchanged")
         self.assertEqual(noop["moved"], [])
 
+    def test_normalize_config_rejects_colliding_process_overview_and_results_root(self):
+        with self.assertRaisesRegex(ValueError, "must be separate"):
+            sync.normalize_config({
+                "document_node_token": "sameNode",
+                "results_node_token": "sameNode",
+            })
+        with self.assertRaisesRegex(ValueError, "must be separate"):
+            sync.normalize_config({
+                "document_id": "sameDoc",
+                "results_doc_id": "sameDoc",
+            })
+        # Distinct tokens pass cleanly
+        ok = sync.normalize_config({
+            "document_node_token": "ovNode",
+            "results_node_token": "resNode",
+        })
+        self.assertEqual(ok["results_node_token"], "resNode")
+
 
 if __name__ == "__main__":
     unittest.main()

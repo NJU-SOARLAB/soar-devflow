@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
-"""Universal deterministic gatekeeper for SOAR DevFlow single-source VitePress docs sites.
+"""Universal deterministic gatekeeper for SOAR DevFlow technical documentation.
 
-Validates:
-- Single-source Markdown discipline (no stray technical docs or README paragraph copies)
-- Vue template unclosed HTML-like tags in prose (which break VitePress builds)
-- Coverage manifest completeness, frontmatter translationKey/sourceRevision, no @include shortcuts
-- Minimum content length and visual presence (image / Mermaid / SVG) for guides & references
-- Image asset existence, internal link validity, and explicit anchor parity across languages
-- Optional UI help-map validation and release-catalog page generation
+Supports two result-documentation modes configured via `.soar-devflow/docs.json`:
+1. `mode: "vitepress"` (default, for large open-source projects where readers >> authors):
+   - Single-source Markdown discipline (no stray technical docs or README paragraph copies)
+   - Vue template unclosed HTML-like tags in prose (which break VitePress builds)
+   - Coverage manifest completeness, frontmatter translationKey/sourceRevision, no @include shortcuts
+   - Minimum content length and visual presence (image / Mermaid / SVG) for guides & references
+   - Image asset existence, internal link validity, and explicit anchor parity across languages
+   - Optional UI help-map validation and release-catalog page generation
+2. `mode: "feishu-wiki"` (local Markdown + separate Feishu Wiki result tree):
+   - Strict isolation between the result-documentation tree and process-management task tree
+     (verifies zero overlap/nesting with sibling `.soar-devflow/tasks.json` & `task_documents.json`)
+   - Local Markdown source existence, non-empty content, and relative image link validity
 """
 import argparse
 import hashlib
@@ -265,9 +270,204 @@ def validate(root: Path, site_dir: Path, config: dict) -> dict:
 
     return {
         "passed": True,
+        "mode": "vitepress",
         "pages": checked_pages,
         "languages": languages,
         "help_ids": help_count,
+    }
+
+
+def _collect_sibling_process_tokens(config_path: Path | None, config: dict) -> set[str]:
+    """Collect process-management overview/task tokens that result docs must never mix with."""
+    tokens: set[str] = set()
+    sep = config.get("separation") or {}
+    for tok in sep.get("disallowed_parent_tokens") or []:
+        if isinstance(tok, str) and tok.strip():
+            tokens.add(tok.strip())
+    fw = config.get("feishu_wiki") or {}
+    for key in ("process_overview_node_token", "process_overview_doc_id"):
+        val = str(fw.get(key) or "").strip()
+        if val:
+            tokens.add(val)
+
+    if config_path is None:
+        return tokens
+    sibling_dir = config_path.parent
+    tasks_path = sibling_dir / "tasks.json"
+    if tasks_path.is_file():
+        try:
+            tasks_cfg = json.loads(tasks_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            tasks_cfg = {}
+        if isinstance(tasks_cfg, dict):
+            for key in ("document_node_token", "document_id", "overview_node_token", "overview_document_id"):
+                val = str(tasks_cfg.get(key) or "").strip()
+                if val:
+                    tokens.add(val)
+            for task in tasks_cfg.get("tasks") or []:
+                if isinstance(task, dict):
+                    for key in ("node_token", "doc_id", "document_id"):
+                        val = str(task.get(key) or "").strip()
+                        if val:
+                            tokens.add(val)
+    td_path = sibling_dir / "task_documents.json"
+    if td_path.is_file():
+        try:
+            td_raw = json.loads(td_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            td_raw = {}
+        if isinstance(td_raw, dict):
+            entries = td_raw.get("tasks") if isinstance(td_raw.get("tasks"), dict) else td_raw
+            if isinstance(entries, dict):
+                for entry in entries.values():
+                    if isinstance(entry, dict):
+                        for key in ("node_token", "doc_id", "document_id"):
+                            val = str(entry.get(key) or "").strip()
+                            if val:
+                                tokens.add(val)
+    return tokens
+
+
+def validate_feishu_wiki(root: Path, config: dict, config_path: Path | None = None) -> dict:
+    """Validate `mode: "feishu-wiki"` local Markdown + Feishu Wiki result-doc configuration."""
+    errors: list[str] = []
+    local_dirs = config.get("local_docs_dirs")
+    if not isinstance(local_dirs, list) or not local_dirs:
+        errors.append("feishu-wiki config requires a non-empty `local_docs_dirs` list")
+        local_dirs = []
+
+    resolved_dirs: list[Path] = []
+    local_md_files: set[Path] = set()
+    for rel in local_dirs:
+        if not isinstance(rel, str) or not rel.strip():
+            errors.append(f"Invalid entry in local_docs_dirs: {rel!r}")
+            continue
+        cand = (root / rel).resolve()
+        if not cand.is_relative_to(root):
+            errors.append(f"local_docs_dirs entry escapes repository root: {rel}")
+            continue
+        resolved_dirs.append(cand)
+        if cand.is_dir():
+            for md in cand.rglob("*.md"):
+                if ".git" not in md.parts and "node_modules" not in md.parts:
+                    local_md_files.add(md.resolve())
+
+    fw = config.get("feishu_wiki")
+    if not isinstance(fw, dict):
+        errors.append("feishu-wiki config requires a `feishu_wiki` object")
+        fw = {}
+
+    root_node_token = str(fw.get("root_node_token") or "").strip()
+    root_doc_id = str(fw.get("root_doc_id") or "").strip()
+    root_url = str(fw.get("root_url") or "").strip()
+    parent_node_token = str(fw.get("parent_node_token") or "").strip()
+    if not (root_node_token or root_doc_id):
+        errors.append("feishu_wiki requires `root_node_token` (or `root_doc_id` for personal Drive)")
+    if root_url and not root_url.startswith(("https://", "http://")):
+        errors.append(f"feishu_wiki.root_url must be an HTTP(S) URL: {root_url}")
+
+    sep = config.get("separation") or {}
+    enforce_sep = sep.get("enforce_separate_from_process", True)
+    disallowed_tokens = _collect_sibling_process_tokens(config_path, config) if enforce_sep else set()
+    if enforce_sep and disallowed_tokens:
+        if root_node_token and root_node_token in disallowed_tokens:
+            errors.append(
+                f"Result-doc root_node_token ({root_node_token}) collides with process-management overview/task doc"
+            )
+        if root_doc_id and root_doc_id in disallowed_tokens:
+            errors.append(
+                f"Result-doc root_doc_id ({root_doc_id}) collides with process-management overview/task doc"
+            )
+        if parent_node_token and parent_node_token in disallowed_tokens:
+            errors.append(
+                f"Result-doc tree parent_node_token ({parent_node_token}) nests inside process-management overview/task doc"
+            )
+
+    docs_list = config.get("documents")
+    if docs_list is None:
+        docs_list = []
+    if not isinstance(docs_list, list):
+        errors.append("`documents` must be a list of registered result-doc mappings")
+        docs_list = []
+
+    seen_paths: set[str] = set()
+    seen_nodes: set[str] = set()
+    for idx, entry in enumerate(docs_list):
+        if not isinstance(entry, dict):
+            errors.append(f"documents[{idx}] must be an object")
+            continue
+        local_rel = str(entry.get("local_path") or "").strip()
+        title = str(entry.get("title") or "").strip()
+        node_tok = str(entry.get("node_token") or "").strip()
+        doc_id = str(entry.get("doc_id") or "").strip()
+        entry_parent = str(entry.get("parent_node_token") or "").strip()
+        entry_url = str(entry.get("url") or "").strip()
+
+        if not title:
+            errors.append(f"documents[{idx}] is missing `title`")
+        if entry_url and not entry_url.startswith(("https://", "http://")):
+            errors.append(f"documents[{idx}] url must be HTTP(S): {entry_url}")
+        if node_tok:
+            if node_tok in seen_nodes:
+                errors.append(f"Duplicate Feishu node_token in documents: {node_tok}")
+            seen_nodes.add(node_tok)
+
+        if enforce_sep and disallowed_tokens:
+            for field_name, tok_val in (
+                ("node_token", node_tok),
+                ("doc_id", doc_id),
+                ("parent_node_token", entry_parent),
+            ):
+                if tok_val and tok_val in disallowed_tokens:
+                    errors.append(
+                        f"documents[{idx}] ({title or local_rel}) {field_name}={tok_val} "
+                        "mixes result documentation into process-management tree"
+                    )
+
+        if not local_rel:
+            errors.append(f"documents[{idx}] ({title}) is missing `local_path`")
+            continue
+        if local_rel in seen_paths:
+            errors.append(f"Duplicate local_path in documents: {local_rel}")
+        seen_paths.add(local_rel)
+
+        md_path = (root / local_rel).resolve()
+        if not md_path.is_relative_to(root):
+            errors.append(f"documents[{idx}] local_path escapes repo root: {local_rel}")
+            continue
+        if not md_path.is_file():
+            errors.append(f"Registered local Markdown missing: {local_rel}")
+            continue
+        if resolved_dirs and not any(md_path.is_relative_to(d) for d in resolved_dirs):
+            errors.append(f"Registered local Markdown outside local_docs_dirs: {local_rel}")
+
+        text = md_path.read_text(encoding="utf-8", errors="replace")
+        if not text.strip():
+            errors.append(f"Registered local Markdown is empty: {local_rel}")
+            continue
+
+        # Check relative image paths in registered local Markdown files (ignoring code fences)
+        prose = re.sub(r"^(```|~~~).*?^\1", " ", text, flags=re.S | re.M)
+        prose = re.sub(r"(`+)(?:(?!\1).)+?\1", " ", prose, flags=re.S)
+        for img_target in re.findall(r"!\[[^\]]*\]\(([^)\s]+)\)", prose):
+            if img_target.startswith(("http://", "https://", "data:")):
+                continue
+            img_clean = img_target.split("#", 1)[0].split("?", 1)[0]
+            if not img_clean:
+                continue
+            img_path = (md_path.parent / img_clean).resolve()
+            if not img_path.is_file():
+                errors.append(f"Missing local image {img_target} referenced in {local_rel}")
+
+    if errors:
+        raise ValueError("\n".join(errors))
+
+    return {
+        "passed": True,
+        "mode": "feishu-wiki",
+        "local_docs": len(local_md_files),
+        "registered_documents": len(docs_list),
+        "separation_checked": bool(enforce_sep),
     }
 
 
@@ -275,21 +475,28 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=None, help="Path to docs.json config")
     parser.add_argument("--check", action="store_true", help="Run all gates without running npm run build")
-    parser.add_argument("--build", action="store_true", help="Run gates and then invoke VitePress build")
+    parser.add_argument("--build", action="store_true", help="Run gates and then invoke VitePress build (vitepress mode only)")
     args = parser.parse_args()
 
     config_path = discover_config(args.config)
     config = json.loads(config_path.read_text(encoding="utf-8"))
     root = resolve_repo_root(config_path, config)
-    site_dir = (root / config["site_dir"]).resolve()
+    mode = str(config.get("mode") or "vitepress").strip().lower()
 
     try:
-        report = validate(root, site_dir, config)
+        if mode == "feishu-wiki":
+            report = validate_feishu_wiki(root, config, config_path=config_path)
+        elif mode == "vitepress":
+            site_dir = (root / config["site_dir"]).resolve()
+            report = validate(root, site_dir, config)
+        else:
+            raise ValueError(f"Unsupported docs config mode {mode!r}; expected 'vitepress' or 'feishu-wiki'")
     except ValueError as exc:
         print(f"Docs validation failed:\n{exc}", file=sys.stderr)
         return 1
 
-    if args.build and not args.check:
+    if mode == "vitepress" and args.build and not args.check:
+        site_dir = (root / config["site_dir"]).resolve()
         subprocess.run(["npm", "run", "build"], cwd=site_dir, check=True)
         sources = sorted(p for p in site_dir.rglob("*.md") if "node_modules" not in p.parts and ".vitepress" not in p.parts)
         report["source_sha256"] = hashlib.sha256(b"".join(p.read_bytes() for p in sources)).hexdigest()

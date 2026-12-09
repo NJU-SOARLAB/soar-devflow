@@ -1,4 +1,5 @@
 {
+  "mode": "vitepress",
   "site_dir": "docs/site",
   "languages": ["zh", "en"],
   "root_language": "zh",

@@ -4,7 +4,7 @@ layout: home
 hero:
   name: SOAR DevFlow
   text: Process Management & Docs Workflow for Large Projects
-  tagline: Born from vibe coding complex robotics systems—track real task progress and dual-timeline schedules in Feishu/Lark while maintaining clean VitePress tutorials and design docs in Git.
+  tagline: Born from vibe coding complex robotics systems—track real task progress and dual-timeline schedules in Feishu/Lark while managing durable docs via either a VitePress site or a strictly isolated Feishu result tree.
   image:
     src: /logo.png
     alt: SOAR DevFlow Logo
@@ -26,8 +26,8 @@ features:
     details: Agents finish coding in hours while human reviews and hardware tests take days. Switch between both timelines cleanly in the interactive Kanban and Gantt view.
   - title: '"Code Written" Is Not "Done"'
     details: Tasks close automatically only when automated checks genuinely cover and pass everything; items needing human review stay open and post a summary to group chat.
-  - title: Clean Tutorials & Design Docs in Git
-    details: Keep sprint logs in Feishu instead of cluttering the repo with stale TODO files. Includes writing templates, auto-annotated UI screenshots, and pre-commit doc checks.
+  - title: Two Result-Doc Modes, Always Isolated from Process Logs
+    details: Pick VitePress for large open-source projects (readers >> authors) or Local Markdown + a separate Feishu result tree for research/internal repos—never mixing deliverables with task tickets.
 ---
 
 <div class="sd-home-section">
